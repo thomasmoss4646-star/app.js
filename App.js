@@ -1,0 +1,681 @@
+import { StatusBar } from 'expo-status-bar';
+import { useMemo, useState } from 'react';
+import {
+  SafeAreaView,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+
+const contacts = [
+  { id: '1', name: 'Mum', subtitle: 'Mobile · 07700 900 101', initials: 'M', color: '#f4c9bd', favorite: true, ringId: '4' },
+  { id: '2', name: 'Jamie Wilson', subtitle: 'Mobile · 07700 900 204', initials: 'JW', color: '#c9d8f6', favorite: true, ringId: '2' },
+  { id: '3', name: 'Alex Morgan', subtitle: 'Mobile · 07700 900 315', initials: 'AM', color: '#d8cee9', favorite: false, ringId: null },
+  { id: '4', name: 'Grandad', subtitle: 'Mobile · 07700 900 406', initials: 'G', color: '#cbe0ce', favorite: true, ringId: '5' },
+  { id: '5', name: 'Sam Patel', subtitle: 'Mobile · 07700 900 572', initials: 'SP', color: '#f1d8a9', favorite: false, ringId: null },
+  { id: '6', name: 'Taylor Reed', subtitle: 'Mobile · 07700 900 683', initials: 'TR', color: '#c7e4e0', favorite: false, ringId: null },
+];
+
+const tracks = [
+  { id: '1', title: 'The Sunny Side', artist: 'Maya Rose', group: 'Recorded artists', kind: 'song', plays: '2.4m', color: '#e8a96a' },
+  { id: '2', title: 'Little Wins', artist: 'The Paper Planes', group: 'Independent artists', kind: 'song', plays: '18k', color: '#97b5dd' },
+  { id: '3', title: 'Tiny Dance Break', artist: 'Loop Lab', group: 'Independent artists', kind: 'song', plays: '8.2k', color: '#c0a3db' },
+  { id: '4', title: 'Sunday Kitchen', artist: 'Maya Rose', group: 'Recorded artists', kind: 'song', plays: '940k', color: '#9cbf9d' },
+  { id: '5', title: 'Old Telephone', artist: 'TuneMe Archive', group: 'Archived sounds', kind: 'sound', plays: 'Classic', color: '#e2a99d' },
+  { id: '6', title: 'Cheeky Squeak', artist: 'TuneMe Archive', group: 'Archived sounds', kind: 'sound', plays: 'Popular', color: '#ebc46e' },
+];
+
+const sampleOptions = [
+  { id: 'beat', label: 'Bouncy beat', icon: '◉', color: '#e8a96a' },
+  { id: 'synth', label: 'Bright synth', icon: '〰', color: '#9c84cc' },
+  { id: 'bell', label: 'Tiny bells', icon: '♬', color: '#65aaa1' },
+  { id: 'voice', label: 'Voice tag', icon: '◖', color: '#df8d82' },
+  { id: 'bass', label: 'Warm bass', icon: '▰', color: '#829bcc' },
+  { id: 'clap', label: 'Hand claps', icon: '✳', color: '#d2a546' },
+];
+
+const ink = '#18221f';
+const muted = '#75817b';
+const green = '#1f7457';
+
+function ActionButton({ label, onPress, variant = 'primary', icon }) {
+  return (
+    <TouchableOpacity
+      accessibilityRole="button"
+      onPress={onPress}
+      style={[styles.actionButton, variant === 'secondary' && styles.secondaryButton]}
+    >
+      <Text style={[styles.actionIcon, variant === 'secondary' && styles.secondaryText]}>{icon}</Text>
+      <Text style={[styles.actionText, variant === 'secondary' && styles.secondaryText]}>{label}</Text>
+    </TouchableOpacity>
+  );
+}
+
+function TrackRow({ track, selected, onSelect, onPreview }) {
+  return (
+    <View style={styles.trackRow}>
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={`Preview ${track.title}`}
+        onPress={onPreview}
+        style={[styles.albumArt, { backgroundColor: track.color }]}
+      >
+        <Text style={styles.albumGlyph}>{track.kind === 'song' ? '♫' : '◖'}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity style={styles.trackInfo} onPress={onSelect}>
+        <Text style={styles.trackTitle}>{track.title}</Text>
+        <Text style={styles.trackArtist}>{track.artist} · {track.plays} plays</Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        accessibilityRole="button"
+        onPress={onSelect}
+        style={[styles.addTrackButton, selected && styles.addTrackButtonSelected]}
+      >
+        <Text style={[styles.addTrackText, selected && styles.addTrackTextSelected]}>
+          {selected ? 'Linked' : 'Set ring'}
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+export default function App() {
+  const [tab, setTab] = useState('contacts');
+  const [query, setQuery] = useState('');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [selectedContactId, setSelectedContactId] = useState(null);
+  const [contactRings, setContactRings] = useState(
+    Object.fromEntries(contacts.filter((contact) => contact.ringId).map((contact) => [contact.id, contact.ringId])),
+  );
+  const [libraryType, setLibraryType] = useState('Songs');
+  const [libraryGroup, setLibraryGroup] = useState('All');
+  const [message, setMessage] = useState('');
+  const [composition, setComposition] = useState([]);
+  const [ringtoneName, setRingtoneName] = useState('');
+  const [savedRingtone, setSavedRingtone] = useState('');
+
+  const selectedContact = contacts.find((contact) => contact.id === selectedContactId) ?? null;
+  const filteredContacts = useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
+    return contacts.filter((contact) => {
+      const matchesQuery = !normalizedQuery || contact.name.toLowerCase().includes(normalizedQuery);
+      return matchesQuery && (!favoritesOnly || contact.favorite);
+    });
+  }, [favoritesOnly, query]);
+  const visibleTracks = tracks.filter((track) => {
+    const matchesType = libraryType === 'Songs' ? track.kind === 'song' : track.kind === 'sound';
+    const matchesGroup = libraryGroup === 'All' || track.group === libraryGroup;
+    return matchesType && matchesGroup;
+  });
+
+  function showMessage(text) {
+    setMessage(text);
+  }
+
+  function startCall(mode) {
+    if (!selectedContact) return;
+    const ringId = contactRings[selectedContact.id];
+    if (mode === 'music' && !ringId) {
+      showMessage(`Choose a ring tune for ${selectedContact.name} first.`);
+      setTab('music');
+      return;
+    }
+    const ringTitle = mode === 'music'
+      ? tracks.find((track) => track.id === ringId)?.title
+      : 'the standard TuneMe ring';
+    showMessage(`${mode === 'music' ? 'Music ring' : 'Standard call'} preview for ${selectedContact.name}: ${ringTitle}.`);
+  }
+
+  function linkTrack(track) {
+    if (!selectedContact) {
+      showMessage('Open a contact first, then choose a track to link their ring tune.');
+      setTab('contacts');
+      return;
+    }
+    setContactRings((current) => ({ ...current, [selectedContact.id]: track.id }));
+    showMessage(`“${track.title}” is now linked to ${selectedContact.name}.`);
+  }
+
+  function toggleSample(sampleId) {
+    setComposition((current) => (
+      current.includes(sampleId)
+        ? current.filter((id) => id !== sampleId)
+        : [...current, sampleId]
+    ));
+    setSavedRingtone('');
+  }
+
+  function saveRingtone() {
+    if (composition.length === 0) {
+      showMessage('Add at least one sound layer to build a ringtone.');
+      return;
+    }
+    const name = ringtoneName.trim() || 'My new ringtone';
+    setSavedRingtone(name);
+    showMessage(`“${name}” is saved in this prototype. Audio export and publishing are not connected yet.`);
+  }
+
+  function renderContactList() {
+    return (
+      <>
+        <View style={styles.topBar}>
+          <View>
+            <Text style={styles.brand}>tuneme<Text style={styles.brandDot}>.</Text></Text>
+            <Text style={styles.topCaption}>YOUR PEOPLE, YOUR SOUND</Text>
+          </View>
+          <TouchableOpacity
+            accessibilityRole="button"
+            onPress={() => showMessage('Profile and settings will be added next.')}
+            style={styles.profileButton}
+          >
+            <Text style={styles.profileGlyph}>T</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={styles.pageHeadingRow}>
+          <View>
+            <Text style={styles.pageTitle}>Contacts</Text>
+            <Text style={styles.pageSubtitle}>Call someone. Make it sound like you.</Text>
+          </View>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Add contact"
+            onPress={() => showMessage('Contact sync and adding contacts are not connected yet.')}
+            style={styles.addContactButton}
+          >
+            <Text style={styles.addContactGlyph}>＋</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={styles.searchBox}>
+          <Text style={styles.searchGlyph}>⌕</Text>
+          <TextInput
+            accessibilityLabel="Search contacts"
+            placeholder="Search contacts"
+            placeholderTextColor="#9aa49f"
+            value={query}
+            onChangeText={setQuery}
+            style={styles.searchInput}
+          />
+          {query.length > 0 && (
+            <TouchableOpacity onPress={() => setQuery('')} accessibilityLabel="Clear search">
+              <Text style={styles.clearSearch}>×</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+        <View style={styles.filterRow}>
+          <TouchableOpacity
+            onPress={() => setFavoritesOnly(false)}
+            style={[styles.filterChip, !favoritesOnly && styles.filterChipActive]}
+          >
+            <Text style={[styles.filterText, !favoritesOnly && styles.filterTextActive]}>All people</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setFavoritesOnly(true)}
+            style={[styles.filterChip, favoritesOnly && styles.filterChipActive]}
+          >
+            <Text style={[styles.filterText, favoritesOnly && styles.filterTextActive]}>♥ Favourites</Text>
+          </TouchableOpacity>
+          <Text style={styles.contactCount}>{filteredContacts.length} contacts</Text>
+        </View>
+        <ScrollView contentContainerStyle={styles.contactList} showsVerticalScrollIndicator={false}>
+          {filteredContacts.map((contact, index) => {
+            const ring = tracks.find((track) => track.id === contactRings[contact.id]);
+            return (
+              <TouchableOpacity
+                key={contact.id}
+                accessibilityRole="button"
+                onPress={() => {
+                  setSelectedContactId(contact.id);
+                  setMessage('');
+                }}
+                style={[styles.contactRow, index === filteredContacts.length - 1 && styles.lastContactRow]}
+              >
+                <View style={[styles.avatar, { backgroundColor: contact.color }]}>
+                  <Text style={styles.avatarText}>{contact.initials}</Text>
+                  {contact.favorite && <View style={styles.favoriteDot}><Text style={styles.favoriteHeart}>♥</Text></View>}
+                </View>
+                <View style={styles.contactInfo}>
+                  <Text style={styles.contactName}>{contact.name}</Text>
+                  <Text style={styles.contactSubtitle}>{contact.subtitle}</Text>
+                  <Text style={styles.contactRing}>
+                    {ring ? `♫  ${ring.title}` : '○  Standard ring'}
+                  </Text>
+                </View>
+                <Text style={styles.rowChevron}>›</Text>
+              </TouchableOpacity>
+            );
+          })}
+          {filteredContacts.length === 0 && (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyTitle}>No contacts found</Text>
+              <Text style={styles.emptyCopy}>Try another name or switch back to all people.</Text>
+            </View>
+          )}
+        </ScrollView>
+      </>
+    );
+  }
+
+  function renderContactDetails() {
+    const ringTrack = tracks.find((track) => track.id === contactRings[selectedContact.id]);
+    return (
+      <View style={styles.detailScreen}>
+        <View style={styles.detailTopBar}>
+          <TouchableOpacity onPress={() => setSelectedContactId(null)} style={styles.backButton}>
+            <Text style={styles.backGlyph}>‹</Text>
+            <Text style={styles.backLabel}>Contacts</Text>
+          </TouchableOpacity>
+          <Text style={styles.detailTopLabel}>CONTACT</Text>
+          <View style={{ width: 76 }} />
+        </View>
+        <View style={styles.detailIdentity}>
+          <View style={[styles.detailAvatar, { backgroundColor: selectedContact.color }]}>
+            <Text style={styles.detailAvatarText}>{selectedContact.initials}</Text>
+          </View>
+          <Text style={styles.detailName}>{selectedContact.name}</Text>
+          <Text style={styles.detailPhone}>{selectedContact.subtitle}</Text>
+          <View style={styles.onlineTag}><View style={styles.onlineDot} /><Text style={styles.onlineText}>TuneMe contact</Text></View>
+        </View>
+        <View style={styles.callActions}>
+          <ActionButton
+            label="Standard call"
+            icon="☎"
+            variant="secondary"
+            onPress={() => startCall('standard')}
+          />
+          <ActionButton
+            label="Music ring"
+            icon="♫"
+            onPress={() => startCall('music')}
+          />
+        </View>
+        <View style={styles.ringCard}>
+          <View style={styles.ringCardTop}>
+            <View>
+              <Text style={styles.sectionEyebrow}>THEIR MUSIC RING</Text>
+              <Text style={styles.ringCardTitle}>{ringTrack?.title ?? 'Choose a song or sound'}</Text>
+              <Text style={styles.ringCardSubtitle}>
+                {ringTrack ? `${ringTrack.artist} · ${ringTrack.group}` : 'Make this contact’s incoming ring personal.'}
+              </Text>
+            </View>
+            <View style={styles.ringNoteCircle}><Text style={styles.ringNote}>♫</Text></View>
+          </View>
+          <TouchableOpacity
+            accessibilityRole="button"
+            onPress={() => {
+              setTab('music');
+              setLibraryType('Songs');
+              setLibraryGroup('All');
+            }}
+            style={styles.chooseTuneButton}
+          >
+            <Text style={styles.chooseTuneText}>{ringTrack ? 'Change their ring tune' : 'Choose a ring tune'}  →</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={styles.noticeCard}>
+          <Text style={styles.noticeIcon}>i</Text>
+          <Text style={styles.noticeText}>Music rings work for calls between TuneMe users. They do not change a normal mobile call ringtone.</Text>
+        </View>
+      </View>
+    );
+  }
+
+  function renderMusicLibrary() {
+    const groups = libraryType === 'Songs'
+      ? ['All', 'Recorded artists', 'Independent artists']
+      : ['All', 'Archived sounds'];
+    return (
+      <>
+        <View style={styles.topBar}>
+          <View>
+            <Text style={styles.brand}>tuneme<Text style={styles.brandDot}>.</Text></Text>
+            <Text style={styles.topCaption}>FIND YOUR NEXT RING</Text>
+          </View>
+          <View style={styles.libraryCountBadge}><Text style={styles.libraryCountText}>LIBRARY</Text></View>
+        </View>
+        <View style={styles.pageHeadingRow}>
+          <View>
+            <Text style={styles.pageTitle}>Music & sounds</Text>
+            <Text style={styles.pageSubtitle}>
+              {selectedContact ? `Choosing a ring for ${selectedContact.name}` : 'Find a sound for someone you love.'}
+            </Text>
+          </View>
+        </View>
+        <View style={styles.typeSwitch}>
+          {['Songs', 'Sounds'].map((type) => (
+            <TouchableOpacity
+              key={type}
+              onPress={() => {
+                setLibraryType(type);
+                setLibraryGroup('All');
+              }}
+              style={[styles.typeOption, libraryType === type && styles.typeOptionActive]}
+            >
+              <Text style={[styles.typeOptionText, libraryType === type && styles.typeOptionTextActive]}>
+                {type === 'Songs' ? '♫  Songs' : '◖  Sounds'}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.groupScroll}
+        >
+          {groups.map((group) => (
+            <TouchableOpacity
+              key={group}
+              onPress={() => setLibraryGroup(group)}
+              style={[styles.groupChip, libraryGroup === group && styles.groupChipActive]}
+            >
+              <Text style={[styles.groupChipText, libraryGroup === group && styles.groupChipTextActive]}>
+                {group}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+        <View style={styles.libraryIntro}>
+          <Text style={styles.libraryIntroTitle}>
+            {libraryType === 'Songs' ? 'A little soundtrack for their day' : 'Sounds that make them smile'}
+          </Text>
+          <Text style={styles.libraryIntroCopy}>
+            {libraryType === 'Songs'
+              ? 'Browse established favourites and discover independent artists.'
+              : 'Classic archived tones, with more sounds on the way.'}
+          </Text>
+        </View>
+        <ScrollView contentContainerStyle={styles.trackList} showsVerticalScrollIndicator={false}>
+          {visibleTracks.map((track) => (
+            <TrackRow
+              key={track.id}
+              track={track}
+              selected={Boolean(selectedContact && contactRings[selectedContact.id] === track.id)}
+              onPreview={() => showMessage(`Preview for “${track.title}” is not connected in this prototype.`)}
+              onSelect={() => linkTrack(track)}
+            />
+          ))}
+          {libraryType === 'Sounds' && (
+            <TouchableOpacity
+              onPress={() => setTab('studio')}
+              style={styles.studioPromo}
+            >
+              <View style={styles.studioPromoIcon}><Text style={styles.studioPromoGlyph}>✳</Text></View>
+              <View style={styles.studioPromoInfo}>
+                <Text style={styles.studioPromoTitle}>Make your own ringtone</Text>
+                <Text style={styles.studioPromoCopy}>Mix samples into a sound that’s yours.</Text>
+              </View>
+              <Text style={styles.rowChevron}>›</Text>
+            </TouchableOpacity>
+          )}
+        </ScrollView>
+      </>
+    );
+  }
+
+  function renderStudio() {
+    return (
+      <>
+        <View style={styles.topBar}>
+          <View>
+            <Text style={styles.brand}>tuneme<Text style={styles.brandDot}>.</Text></Text>
+            <Text style={styles.topCaption}>MAKE A SOUND THAT STICKS</Text>
+          </View>
+          <View style={styles.studioBadge}><Text style={styles.studioBadgeText}>STUDIO</Text></View>
+        </View>
+        <ScrollView contentContainerStyle={styles.studioContent} showsVerticalScrollIndicator={false}>
+          <Text style={styles.pageTitle}>Ringtone studio</Text>
+          <Text style={styles.pageSubtitle}>Layer a few sounds. Make something unmistakably yours.</Text>
+          <View style={styles.mixerCard}>
+            <View style={styles.mixerHeader}>
+              <View>
+                <Text style={styles.sectionEyebrow}>YOUR MIX</Text>
+                <Text style={styles.mixerTitle}>{composition.length ? `${composition.length} layers` : 'Start with a sound'}</Text>
+              </View>
+              <TouchableOpacity onPress={() => setComposition([])} style={styles.clearMixButton}>
+                <Text style={styles.clearMixText}>Clear</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.waveform}>
+              {Array.from({ length: 28 }, (_, index) => {
+                const active = composition.length > 0 && index % 4 < composition.length;
+                const height = 12 + ((index * 17 + 23) % 40);
+                return <View key={index} style={[styles.waveBar, { height, backgroundColor: active ? green : '#dfe6e1' }]} />;
+              })}
+            </View>
+            <View style={styles.mixerFooter}>
+              <Text style={styles.mixerFooterText}>0:00</Text>
+              <Text style={styles.mixerFooterText}>Up to 15 seconds</Text>
+            </View>
+          </View>
+          <Text style={styles.sampleHeading}>SAMPLE LIBRARY</Text>
+          <Text style={styles.sampleSubheading}>Tap to add or remove a layer</Text>
+          <View style={styles.sampleGrid}>
+            {sampleOptions.map((sample) => {
+              const active = composition.includes(sample.id);
+              return (
+                <TouchableOpacity
+                  key={sample.id}
+                  onPress={() => toggleSample(sample.id)}
+                  style={[styles.sampleTile, active && styles.sampleTileSelected]}
+                >
+                  <View style={[styles.sampleIconBox, { backgroundColor: `${sample.color}22` }]}>
+                    <Text style={[styles.sampleGlyph, { color: sample.color }]}>{sample.icon}</Text>
+                  </View>
+                  <Text style={styles.sampleLabel}>{sample.label}</Text>
+                  <Text style={[styles.sampleAdd, active && styles.sampleAdded]}>{active ? 'Added ✓' : '+ Add'}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+          <TextInput
+            accessibilityLabel="Ringtone name"
+            value={ringtoneName}
+            onChangeText={setRingtoneName}
+            placeholder="Name your ringtone"
+            placeholderTextColor="#9aa49f"
+            style={styles.nameInput}
+          />
+          <TouchableOpacity onPress={saveRingtone} style={styles.buildButton}>
+            <Text style={styles.buildButtonText}>✳  Build my ringtone</Text>
+          </TouchableOpacity>
+          <Text style={styles.studioFootnote}>Saving is a prototype preview. Audio mixing, exporting, uploads, trend charts, and artist rewards are future features.</Text>
+          {savedRingtone ? <Text style={styles.savedLabel}>Saved: {savedRingtone}</Text> : null}
+        </ScrollView>
+      </>
+    );
+  }
+
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <StatusBar style="dark" />
+      <View style={styles.app}>
+        <View style={styles.screen}>
+          {selectedContact && tab === 'contacts'
+            ? renderContactDetails()
+            : tab === 'contacts'
+              ? renderContactList()
+              : tab === 'music'
+                ? renderMusicLibrary()
+                : renderStudio()}
+        </View>
+        {message ? (
+          <TouchableOpacity onPress={() => setMessage('')} style={styles.messageBanner}>
+            <Text style={styles.messageText}>{message}</Text>
+            <Text style={styles.messageClose}>×</Text>
+          </TouchableOpacity>
+        ) : null}
+        <View style={styles.bottomBar}>
+          {[
+            { id: 'contacts', label: 'Contacts', icon: '◉' },
+            { id: 'music', label: 'Music', icon: '♫' },
+            { id: 'studio', label: 'Studio', icon: '✳' },
+          ].map((item) => {
+            const active = tab === item.id;
+            return (
+              <TouchableOpacity
+                key={item.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                onPress={() => {
+                  setTab(item.id);
+                  setSelectedContactId(null);
+                  setMessage('');
+                }}
+                style={styles.bottomTab}
+              >
+                <Text style={[styles.bottomIcon, active && styles.bottomIconActive]}>{item.icon}</Text>
+                <Text style={[styles.bottomLabel, active && styles.bottomLabelActive]}>{item.label}</Text>
+                {active && <View style={styles.bottomActiveDot} />}
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeArea: { flex: 1, backgroundColor: '#f7f8f5' },
+  app: { flex: 1, maxWidth: 620, width: '100%', alignSelf: 'center', backgroundColor: '#f7f8f5' },
+  screen: { flex: 1 },
+  topBar: { height: 72, paddingHorizontal: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  brand: { color: ink, fontSize: 24, fontWeight: '900', letterSpacing: -1.2 },
+  brandDot: { color: green },
+  topCaption: { marginTop: 1, color: muted, fontSize: 9, letterSpacing: 1.65, fontWeight: '700' },
+  profileButton: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#dcebe1', alignItems: 'center', justifyContent: 'center' },
+  profileGlyph: { color: green, fontSize: 14, fontWeight: '800' },
+  pageHeadingRow: { minHeight: 76, paddingHorizontal: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  pageTitle: { color: ink, fontSize: 27, fontWeight: '800', letterSpacing: -0.8 },
+  pageSubtitle: { color: muted, fontSize: 13, marginTop: 5, lineHeight: 19 },
+  addContactButton: { width: 40, height: 40, borderRadius: 14, backgroundColor: '#e3efe7', alignItems: 'center', justifyContent: 'center' },
+  addContactGlyph: { color: green, fontSize: 23, lineHeight: 26 },
+  searchBox: { height: 48, marginHorizontal: 22, marginTop: 7, borderRadius: 14, backgroundColor: '#edf0ec', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14 },
+  searchGlyph: { color: muted, fontSize: 24, transform: [{ rotate: '-20deg' }], marginRight: 8 },
+  searchInput: { flex: 1, color: ink, fontSize: 14, paddingVertical: 0 },
+  clearSearch: { color: muted, fontSize: 22, paddingLeft: 10 },
+  filterRow: { paddingHorizontal: 23, height: 60, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  filterChip: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 20, backgroundColor: '#edf0ec' },
+  filterChipActive: { backgroundColor: ink },
+  filterText: { color: '#69756e', fontSize: 11, fontWeight: '700' },
+  filterTextActive: { color: '#fff' },
+  contactCount: { color: '#8b9690', fontSize: 11, marginLeft: 'auto' },
+  contactList: { paddingHorizontal: 23, paddingBottom: 20 },
+  contactRow: { minHeight: 84, flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#e9ede8' },
+  lastContactRow: { borderBottomWidth: 0 },
+  avatar: { width: 49, height: 49, borderRadius: 18, alignItems: 'center', justifyContent: 'center', marginRight: 13 },
+  avatarText: { color: '#36433d', fontSize: 15, fontWeight: '800' },
+  favoriteDot: { position: 'absolute', right: -3, bottom: -3, width: 17, height: 17, borderRadius: 9, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  favoriteHeart: { color: '#df8174', fontSize: 10 },
+  contactInfo: { flex: 1, paddingVertical: 12 },
+  contactName: { color: ink, fontSize: 15, fontWeight: '700' },
+  contactSubtitle: { color: muted, fontSize: 11, marginTop: 4 },
+  contactRing: { color: green, fontSize: 10, fontWeight: '600', marginTop: 5 },
+  rowChevron: { color: '#99a49d', fontSize: 26, paddingHorizontal: 4 },
+  emptyState: { alignItems: 'center', paddingVertical: 44 },
+  emptyTitle: { color: ink, fontSize: 16, fontWeight: '700' },
+  emptyCopy: { color: muted, fontSize: 12, marginTop: 7 },
+  detailScreen: { flex: 1, paddingHorizontal: 22 },
+  detailTopBar: { height: 62, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  backButton: { width: 90, flexDirection: 'row', alignItems: 'center' },
+  backGlyph: { color: green, fontSize: 31, marginRight: 3, lineHeight: 32 },
+  backLabel: { color: green, fontSize: 12, fontWeight: '700' },
+  detailTopLabel: { color: muted, fontSize: 9, letterSpacing: 1.5, fontWeight: '700' },
+  detailIdentity: { alignItems: 'center', paddingTop: 23, paddingBottom: 28 },
+  detailAvatar: { width: 86, height: 86, borderRadius: 30, alignItems: 'center', justifyContent: 'center' },
+  detailAvatarText: { color: '#36433d', fontSize: 25, fontWeight: '800' },
+  detailName: { color: ink, fontSize: 25, letterSpacing: -0.5, fontWeight: '800', marginTop: 14 },
+  detailPhone: { color: muted, fontSize: 12, marginTop: 5 },
+  onlineTag: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#e4f0e7', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 15, marginTop: 12 },
+  onlineDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: green, marginRight: 6 },
+  onlineText: { color: green, fontSize: 10, fontWeight: '700' },
+  callActions: { flexDirection: 'row', gap: 10, marginBottom: 25 },
+  actionButton: { flex: 1, height: 55, borderRadius: 15, backgroundColor: green, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  secondaryButton: { backgroundColor: '#e9eeea' },
+  actionIcon: { color: '#fff', fontSize: 17 },
+  actionText: { color: '#fff', fontSize: 12, fontWeight: '800' },
+  secondaryText: { color: ink },
+  ringCard: { padding: 18, borderRadius: 19, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e9ede8' },
+  ringCardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  sectionEyebrow: { color: muted, fontSize: 9, letterSpacing: 1.1, fontWeight: '800' },
+  ringCardTitle: { color: ink, fontSize: 16, fontWeight: '800', marginTop: 7 },
+  ringCardSubtitle: { color: muted, fontSize: 11, marginTop: 4 },
+  ringNoteCircle: { width: 42, height: 42, borderRadius: 15, backgroundColor: '#e8f1e9', alignItems: 'center', justifyContent: 'center' },
+  ringNote: { color: green, fontSize: 21 },
+  chooseTuneButton: { marginTop: 19, borderTopWidth: 1, borderTopColor: '#edf0ed', paddingTop: 14 },
+  chooseTuneText: { color: green, fontSize: 12, fontWeight: '800' },
+  noticeCard: { marginTop: 14, borderRadius: 13, backgroundColor: '#eff2ee', padding: 13, flexDirection: 'row', alignItems: 'flex-start' },
+  noticeIcon: { width: 17, height: 17, borderRadius: 9, overflow: 'hidden', textAlign: 'center', color: '#fff', backgroundColor: '#88968d', fontSize: 11, fontWeight: '700', marginRight: 9 },
+  noticeText: { flex: 1, color: '#65736a', fontSize: 10, lineHeight: 15 },
+  libraryCountBadge: { backgroundColor: '#e5eee7', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 11 },
+  libraryCountText: { color: green, fontSize: 9, letterSpacing: 1, fontWeight: '800' },
+  typeSwitch: { marginHorizontal: 22, height: 48, padding: 4, flexDirection: 'row', borderRadius: 14, backgroundColor: '#e9ede8' },
+  typeOption: { flex: 1, justifyContent: 'center', alignItems: 'center', borderRadius: 11 },
+  typeOptionActive: { backgroundColor: '#fff', shadowColor: '#203128', shadowOpacity: 0.06, shadowRadius: 5, elevation: 1 },
+  typeOptionText: { color: '#77837b', fontSize: 12, fontWeight: '700' },
+  typeOptionTextActive: { color: ink },
+  groupScroll: { paddingHorizontal: 22, paddingVertical: 14, gap: 8 },
+  groupChip: { borderWidth: 1, borderColor: '#e3e8e3', paddingHorizontal: 13, paddingVertical: 7, borderRadius: 17, backgroundColor: '#fff' },
+  groupChipActive: { borderColor: ink, backgroundColor: ink },
+  groupChipText: { color: '#69756e', fontSize: 10, fontWeight: '700' },
+  groupChipTextActive: { color: '#fff' },
+  libraryIntro: { paddingHorizontal: 23, paddingTop: 2, paddingBottom: 10 },
+  libraryIntroTitle: { color: ink, fontSize: 15, fontWeight: '800' },
+  libraryIntroCopy: { color: muted, fontSize: 11, marginTop: 4 },
+  trackList: { paddingHorizontal: 22, paddingBottom: 16 },
+  trackRow: { minHeight: 77, flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#e9ede8' },
+  albumArt: { width: 48, height: 48, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  albumGlyph: { color: '#fff', fontSize: 23, fontWeight: '700' },
+  trackInfo: { flex: 1, paddingHorizontal: 11, paddingVertical: 12 },
+  trackTitle: { color: ink, fontSize: 13, fontWeight: '700' },
+  trackArtist: { color: muted, fontSize: 10, marginTop: 5 },
+  addTrackButton: { paddingHorizontal: 11, paddingVertical: 8, borderRadius: 12, backgroundColor: '#e8f0e9' },
+  addTrackButtonSelected: { backgroundColor: green },
+  addTrackText: { color: green, fontSize: 9, fontWeight: '800' },
+  addTrackTextSelected: { color: '#fff' },
+  studioPromo: { minHeight: 76, flexDirection: 'row', alignItems: 'center', marginTop: 15, paddingHorizontal: 13, borderRadius: 16, backgroundColor: '#e9eee8' },
+  studioPromoIcon: { width: 40, height: 40, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#d6e5d8', marginRight: 11 },
+  studioPromoGlyph: { color: green, fontSize: 19 },
+  studioPromoInfo: { flex: 1 },
+  studioPromoTitle: { color: ink, fontSize: 12, fontWeight: '800' },
+  studioPromoCopy: { color: muted, fontSize: 10, marginTop: 4 },
+  studioBadge: { backgroundColor: '#f0e9f4', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7 },
+  studioBadgeText: { color: '#795c8d', fontSize: 9, letterSpacing: 1, fontWeight: '800' },
+  studioContent: { paddingHorizontal: 23, paddingTop: 16, paddingBottom: 24 },
+  mixerCard: { borderRadius: 19, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e8ede8', padding: 17, marginTop: 20 },
+  mixerHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  mixerTitle: { color: ink, fontSize: 15, fontWeight: '800', marginTop: 5 },
+  clearMixButton: { paddingHorizontal: 10, paddingVertical: 6 },
+  clearMixText: { color: muted, fontSize: 11, fontWeight: '700' },
+  waveform: { height: 76, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 11 },
+  waveBar: { width: 5, borderRadius: 3 },
+  mixerFooter: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
+  mixerFooterText: { color: muted, fontSize: 9 },
+  sampleHeading: { color: ink, fontSize: 11, letterSpacing: 1, fontWeight: '800', marginTop: 24 },
+  sampleSubheading: { color: muted, fontSize: 10, marginTop: 5, marginBottom: 12 },
+  sampleGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 9 },
+  sampleTile: { width: '31.5%', minHeight: 111, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e8ede8', borderRadius: 15, padding: 10 },
+  sampleTileSelected: { borderColor: green, backgroundColor: '#f3f8f3' },
+  sampleIconBox: { width: 32, height: 32, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  sampleGlyph: { fontSize: 18, fontWeight: '700' },
+  sampleLabel: { color: ink, fontSize: 10, fontWeight: '700', marginTop: 10 },
+  sampleAdd: { color: muted, fontSize: 9, marginTop: 5, fontWeight: '600' },
+  sampleAdded: { color: green },
+  nameInput: { height: 47, borderRadius: 13, backgroundColor: '#edf0ec', paddingHorizontal: 14, color: ink, fontSize: 12, marginTop: 18 },
+  buildButton: { height: 49, borderRadius: 14, backgroundColor: green, alignItems: 'center', justifyContent: 'center', marginTop: 10 },
+  buildButtonText: { color: '#fff', fontSize: 12, fontWeight: '800' },
+  studioFootnote: { color: '#89948d', textAlign: 'center', fontSize: 9, lineHeight: 14, marginTop: 12 },
+  savedLabel: { color: green, fontSize: 11, fontWeight: '700', textAlign: 'center', marginTop: 10 },
+  messageBanner: { minHeight: 43, marginHorizontal: 16, marginBottom: 7, borderRadius: 12, backgroundColor: '#23372c', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 13 },
+  messageText: { flex: 1, color: '#fff', fontSize: 10, lineHeight: 15 },
+  messageClose: { color: '#d5e0d9', fontSize: 20, paddingLeft: 10 },
+  bottomBar: { height: 69, backgroundColor: '#fff', borderTopWidth: 1, borderTopColor: '#e8ede8', flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', paddingHorizontal: 12 },
+  bottomTab: { minWidth: 72, height: 61, alignItems: 'center', justifyContent: 'center' },
+  bottomIcon: { color: '#99a49d', fontSize: 18 },
+  bottomIconActive: { color: green },
+  bottomLabel: { color: '#89948d', fontSize: 9, fontWeight: '600', marginTop: 3 },
+  bottomLabelActive: { color: green, fontWeight: '800' },
+  bottomActiveDot: { width: 3, height: 3, borderRadius: 2, backgroundColor: green, position: 'absolute', bottom: 1 },
+});
