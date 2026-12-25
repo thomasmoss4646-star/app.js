@@ -58,7 +58,7 @@ function ActionButton({ label, onPress, variant = 'primary', icon }) {
   );
 }
 
-function TrackRow({ track, selected, onSelect, onPreview }) {
+function TrackRow({ track, selected, inActiveSlots, canLink, onSelect, onPreview, onToggleSlot }) {
   return (
     <View style={styles.trackRow}>
       <TouchableOpacity
@@ -73,13 +73,25 @@ function TrackRow({ track, selected, onSelect, onPreview }) {
         <Text style={styles.trackTitle}>{track.title}</Text>
         <Text style={styles.trackArtist}>{track.artist} · {track.plays} plays</Text>
       </TouchableOpacity>
+      {canLink && (
+        <TouchableOpacity
+          accessibilityRole="button"
+          onPress={onSelect}
+          style={[styles.addTrackButton, selected && styles.addTrackButtonSelected]}
+        >
+          <Text style={[styles.addTrackText, selected && styles.addTrackTextSelected]}>
+            {selected ? 'Linked' : 'Link'}
+          </Text>
+        </TouchableOpacity>
+      )}
       <TouchableOpacity
         accessibilityRole="button"
-        onPress={onSelect}
-        style={[styles.addTrackButton, selected && styles.addTrackButtonSelected]}
+        accessibilityLabel={inActiveSlots ? `Remove ${track.title} from active slots` : `Add ${track.title} to active slots`}
+        onPress={onToggleSlot}
+        style={[styles.slotButton, inActiveSlots && styles.slotButtonActive]}
       >
-        <Text style={[styles.addTrackText, selected && styles.addTrackTextSelected]}>
-          {selected ? 'Linked' : 'Set ring'}
+        <Text style={[styles.slotButtonText, inActiveSlots && styles.slotButtonTextActive]}>
+          {inActiveSlots ? '★' : '+'}
         </Text>
       </TouchableOpacity>
     </View>
@@ -94,6 +106,7 @@ export default function App() {
   const [deviceContacts, setDeviceContacts] = useState(contacts);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isAddContactOpen, setIsAddContactOpen] = useState(false);
+  const [isCallTrackPickerOpen, setIsCallTrackPickerOpen] = useState(false);
   const [newContactName, setNewContactName] = useState('');
   const [newContactNumber, setNewContactNumber] = useState('');
   const [contactRings, setContactRings] = useState(
@@ -101,6 +114,9 @@ export default function App() {
   );
   const [libraryType, setLibraryType] = useState('Songs');
   const [libraryGroup, setLibraryGroup] = useState('All');
+  const [librarySearch, setLibrarySearch] = useState('');
+  const [activeSearch, setActiveSearch] = useState('');
+  const [activeTrackIds, setActiveTrackIds] = useState([]);
   const [message, setMessage] = useState('');
   const [composition, setComposition] = useState([]);
   const [ringtoneName, setRingtoneName] = useState('');
@@ -114,6 +130,7 @@ export default function App() {
         try {
           const saved = JSON.parse(value);
           if (saved.contactRings) setContactRings(saved.contactRings);
+          if (saved.activeTrackIds) setActiveTrackIds(saved.activeTrackIds.slice(0, 4));
           if (saved.savedMixes) setSavedMixes(saved.savedMixes);
           if (saved.deviceContacts) setDeviceContacts(saved.deviceContacts);
         } catch {
@@ -128,10 +145,11 @@ export default function App() {
     if (!hydrated) return;
     AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({
       contactRings,
+      activeTrackIds,
       savedMixes,
       deviceContacts,
     }));
-  }, [contactRings, savedMixes, deviceContacts, hydrated]);
+  }, [contactRings, activeTrackIds, savedMixes, deviceContacts, hydrated]);
 
   const selectedContact = deviceContacts.find((contact) => contact.id === selectedContactId) ?? null;
   const filteredContacts = useMemo(() => {
@@ -144,7 +162,18 @@ export default function App() {
   const visibleTracks = tracks.filter((track) => {
     const matchesType = libraryType === 'Songs' ? track.kind === 'song' : track.kind === 'sound';
     const matchesGroup = libraryGroup === 'All' || track.group === libraryGroup;
-    return matchesType && matchesGroup;
+    const normalizedSearch = librarySearch.trim().toLowerCase();
+    const matchesSearch = !normalizedSearch
+      || track.title.toLowerCase().includes(normalizedSearch)
+      || track.artist.toLowerCase().includes(normalizedSearch);
+    return matchesType && matchesGroup && matchesSearch;
+  });
+  const activeTracks = activeTrackIds.map((id) => tracks.find((track) => track.id === id)).filter(Boolean);
+  const searchableTracks = tracks.filter((track) => {
+    const normalizedSearch = activeSearch.trim().toLowerCase();
+    return !normalizedSearch
+      || track.title.toLowerCase().includes(normalizedSearch)
+      || track.artist.toLowerCase().includes(normalizedSearch);
   });
 
   function showMessage(text) {
@@ -210,14 +239,9 @@ export default function App() {
     showMessage(`${name} was added.`);
   }
 
-  function startCall(mode) {
+  function startCall(mode, selectedTrackId = null) {
     if (!selectedContact) return;
-    const ringId = contactRings[selectedContact.id];
-    if (mode === 'music' && !ringId) {
-      showMessage(`Choose a ring tune for ${selectedContact.name} first.`);
-      setTab('music');
-      return;
-    }
+    const ringId = selectedTrackId || contactRings[selectedContact.id];
     const ringTitle = mode === 'music'
       ? tracks.find((track) => track.id === ringId)?.title
       : 'the standard TuneMe ring';
@@ -232,6 +256,20 @@ export default function App() {
     }
     setContactRings((current) => ({ ...current, [selectedContact.id]: track.id }));
     showMessage(`“${track.title}” is now linked to ${selectedContact.name}.`);
+  }
+
+  function toggleActiveTrack(track) {
+    if (activeTrackIds.includes(track.id)) {
+      setActiveTrackIds((current) => current.filter((id) => id !== track.id));
+      showMessage(`“${track.title}” removed from your active slots.`);
+      return;
+    }
+    if (activeTrackIds.length >= 4) {
+      showMessage('Your four active slots are full. Remove a track before adding another.');
+      return;
+    }
+    setActiveTrackIds((current) => [...current, track.id]);
+    showMessage(`“${track.title}” added to your active slots.`);
   }
 
   function toggleSample(sampleId) {
@@ -388,7 +426,7 @@ export default function App() {
           <ActionButton
             label="Music ring"
             icon="♫"
-            onPress={() => startCall('music')}
+            onPress={() => setIsCallTrackPickerOpen(true)}
           />
         </View>
         <View style={styles.ringCard}>
@@ -459,6 +497,22 @@ export default function App() {
             </TouchableOpacity>
           ))}
         </View>
+        <View style={styles.searchBox}>
+          <Text style={styles.searchGlyph}>⌕</Text>
+          <TextInput
+            accessibilityLabel="Search music"
+            placeholder="Search songs, artists, sounds"
+            placeholderTextColor="#9aa49f"
+            value={librarySearch}
+            onChangeText={setLibrarySearch}
+            style={styles.searchInput}
+          />
+          {librarySearch.length > 0 && (
+            <TouchableOpacity onPress={() => setLibrarySearch('')} accessibilityLabel="Clear music search">
+              <Text style={styles.clearSearch}>×</Text>
+            </TouchableOpacity>
+          )}
+        </View>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -492,8 +546,11 @@ export default function App() {
               key={track.id}
               track={track}
               selected={Boolean(selectedContact && contactRings[selectedContact.id] === track.id)}
+              inActiveSlots={activeTrackIds.includes(track.id)}
+              canLink={Boolean(selectedContact)}
               onPreview={() => showMessage(`Preview for “${track.title}” is not connected in this prototype.`)}
               onSelect={() => linkTrack(track)}
+              onToggleSlot={() => toggleActiveTrack(track)}
             />
           ))}
           {libraryType === 'Sounds' && (
@@ -508,6 +565,100 @@ export default function App() {
               </View>
               <Text style={styles.rowChevron}>›</Text>
             </TouchableOpacity>
+          )}
+        </ScrollView>
+      </>
+    );
+  }
+
+  function renderActiveTracks() {
+    return (
+      <>
+        <View style={styles.topBar}>
+          <View>
+            <Text style={styles.brand}>tuneme<Text style={styles.brandDot}>.</Text></Text>
+            <Text style={styles.topCaption}>YOUR QUICK-PICK RING TUNES</Text>
+          </View>
+          <View style={styles.libraryCountBadge}>
+            <Text style={styles.libraryCountText}>{activeTracks.length}/4 SLOTS</Text>
+          </View>
+        </View>
+        <View style={styles.pageHeadingRow}>
+          <View>
+            <Text style={styles.pageTitle}>Active tracks</Text>
+            <Text style={styles.pageSubtitle}>Pin up to four tracks to pick quickly when calling.</Text>
+          </View>
+        </View>
+        <View style={styles.activeSlotsGrid}>
+          {[0, 1, 2, 3].map((slotIndex) => {
+            const track = activeTracks[slotIndex];
+            return (
+              <View key={`slot-${slotIndex}`} style={[styles.activeSlot, track && styles.activeSlotFilled]}>
+                <View style={[styles.activeSlotArt, track && { backgroundColor: track.color }]}>
+                  <Text style={[styles.activeSlotGlyph, track && styles.activeSlotGlyphFilled]}>
+                    {track ? '♫' : String(slotIndex + 1).padStart(2, '0')}
+                  </Text>
+                </View>
+                <View style={styles.activeSlotInfo}>
+                  <Text numberOfLines={1} style={styles.activeSlotTitle}>{track?.title ?? 'Empty slot'}</Text>
+                  <Text numberOfLines={1} style={styles.activeSlotArtist}>
+                    {track?.artist ?? 'Add from the catalogue'}
+                  </Text>
+                </View>
+                {track ? (
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${track.title} from active slot`}
+                    onPress={() => toggleActiveTrack(track)}
+                    style={styles.removeSlotButton}
+                  >
+                    <Text style={styles.removeSlotText}>×</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <Text style={styles.emptySlotMark}>＋</Text>
+                )}
+              </View>
+            );
+          })}
+        </View>
+        <View style={styles.activeLibraryHeading}>
+          <Text style={styles.activeLibraryTitle}>Find a track</Text>
+          <Text style={styles.activeLibraryCopy}>Search songs, artists, or archived sounds.</Text>
+        </View>
+        <View style={styles.searchBox}>
+          <Text style={styles.searchGlyph}>⌕</Text>
+          <TextInput
+            accessibilityLabel="Search tracks to add to active slots"
+            placeholder="Search songs, artists, sounds"
+            placeholderTextColor="#9aa49f"
+            value={activeSearch}
+            onChangeText={setActiveSearch}
+            style={styles.searchInput}
+          />
+          {activeSearch.length > 0 && (
+            <TouchableOpacity onPress={() => setActiveSearch('')} accessibilityLabel="Clear active track search">
+              <Text style={styles.clearSearch}>×</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+        <ScrollView contentContainerStyle={styles.trackList} showsVerticalScrollIndicator={false}>
+          {searchableTracks.map((track) => (
+            <TrackRow
+              key={track.id}
+              track={track}
+              selected={Boolean(selectedContact && contactRings[selectedContact.id] === track.id)}
+              inActiveSlots={activeTrackIds.includes(track.id)}
+              canLink={Boolean(selectedContact)}
+              onPreview={() => showMessage(`Preview for “${track.title}” is not connected in this prototype.`)}
+              onSelect={() => linkTrack(track)}
+              onToggleSlot={() => toggleActiveTrack(track)}
+            />
+          ))}
+          {searchableTracks.length === 0 && (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyTitle}>No matching tracks</Text>
+              <Text style={styles.emptyCopy}>Try another song or artist name.</Text>
+            </View>
           )}
         </ScrollView>
       </>
@@ -619,10 +770,105 @@ export default function App() {
             ? renderContactDetails()
             : tab === 'contacts'
               ? renderContactList()
+              : tab === 'active'
+                ? renderActiveTracks()
               : tab === 'music'
                 ? renderMusicLibrary()
                 : renderStudio()}
         </View>
+        <Modal
+          visible={isCallTrackPickerOpen}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setIsCallTrackPickerOpen(false)}
+        >
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <View style={styles.pickerHeading}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>Choose a call track</Text>
+                  <Text style={styles.modalCopy}>
+                    {selectedContact ? `Pick a tune for your call to ${selectedContact.name}.` : 'Pick a tune for your call.'}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Close track picker"
+                  onPress={() => setIsCallTrackPickerOpen(false)}
+                  style={styles.pickerCloseButton}
+                >
+                  <Text style={styles.pickerCloseText}>×</Text>
+                </TouchableOpacity>
+              </View>
+              {selectedContact && contactRings[selectedContact.id] && (
+                <TouchableOpacity
+                  onPress={() => {
+                    startCall('music', contactRings[selectedContact.id]);
+                    setIsCallTrackPickerOpen(false);
+                  }}
+                  style={styles.linkedTrackOption}
+                >
+                  <View style={styles.ringNoteCircle}><Text style={styles.ringNote}>♥</Text></View>
+                  <View style={{ flex: 1, marginLeft: 11 }}>
+                    <Text style={styles.linkedOptionEyebrow}>LINKED TO {selectedContact.name.toUpperCase()}</Text>
+                    <Text style={styles.linkedOptionTitle}>
+                      {tracks.find((track) => track.id === contactRings[selectedContact.id])?.title}
+                    </Text>
+                  </View>
+                  <Text style={styles.rowChevron}>›</Text>
+                </TouchableOpacity>
+              )}
+              <View style={styles.pickerSectionHeader}>
+                <Text style={styles.pickerSectionTitle}>YOUR ACTIVE SLOTS</Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    setIsCallTrackPickerOpen(false);
+                    setTab('active');
+                    setSelectedContactId(null);
+                  }}
+                >
+                  <Text style={styles.pickerManageLink}>Manage</Text>
+                </TouchableOpacity>
+              </View>
+              {activeTracks.length > 0 ? activeTracks.map((track) => (
+                <TouchableOpacity
+                  key={track.id}
+                  onPress={() => {
+                    startCall('music', track.id);
+                    setIsCallTrackPickerOpen(false);
+                  }}
+                  style={styles.callTrackOption}
+                >
+                  <View style={[styles.albumArt, { backgroundColor: track.color }]}>
+                    <Text style={styles.albumGlyph}>♫</Text>
+                  </View>
+                  <View style={{ flex: 1, marginLeft: 11 }}>
+                    <Text style={styles.trackTitle}>{track.title}</Text>
+                    <Text style={styles.trackArtist}>{track.artist}</Text>
+                  </View>
+                  <Text style={styles.callTrackUse}>Use track →</Text>
+                </TouchableOpacity>
+              )) : (
+                <View style={styles.emptySlotsNotice}>
+                  <Text style={styles.emptySlotsTitle}>No active tracks yet</Text>
+                  <Text style={styles.emptySlotsCopy}>Add tracks to your four quick-pick slots to use them for any call.</Text>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setIsCallTrackPickerOpen(false);
+                      setTab('active');
+                      setSelectedContactId(null);
+                    }}
+                  >
+                    <Text style={styles.pickerManageLink}>Find tracks for your slots →</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+              <TouchableOpacity onPress={() => setIsCallTrackPickerOpen(false)} style={styles.modalCancelButton}>
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
         <Modal
           visible={isAddContactOpen}
           transparent
@@ -715,6 +961,7 @@ export default function App() {
         <View style={styles.bottomBar}>
           {[
             { id: 'contacts', label: 'Contacts', icon: '◉' },
+            { id: 'active', label: 'Active', icon: '★' },
             { id: 'music', label: 'Music', icon: '♫' },
             { id: 'studio', label: 'Studio', icon: '✳' },
           ].map((item) => {
@@ -841,6 +1088,39 @@ const styles = StyleSheet.create({
   addTrackButtonSelected: { backgroundColor: green },
   addTrackText: { color: green, fontSize: 9, fontWeight: '800' },
   addTrackTextSelected: { color: '#fff' },
+  slotButton: { width: 30, height: 30, borderRadius: 11, backgroundColor: '#f0f2ef', alignItems: 'center', justifyContent: 'center', marginLeft: 6 },
+  slotButtonActive: { backgroundColor: '#f8edcf' },
+  slotButtonText: { color: '#79847d', fontSize: 17, fontWeight: '800' },
+  slotButtonTextActive: { color: '#ac7e16' },
+  activeSlotsGrid: { paddingHorizontal: 22, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, marginBottom: 14 },
+  activeSlot: { width: '48.5%', minHeight: 66, flexDirection: 'row', alignItems: 'center', padding: 9, borderRadius: 14, backgroundColor: '#eff2ee', borderWidth: 1, borderColor: '#e6eae5' },
+  activeSlotFilled: { backgroundColor: '#fff', borderColor: '#dce8dd' },
+  activeSlotArt: { width: 37, height: 37, borderRadius: 12, backgroundColor: '#e1e7e2', alignItems: 'center', justifyContent: 'center' },
+  activeSlotGlyph: { color: '#8d9991', fontSize: 10, fontWeight: '800' },
+  activeSlotGlyphFilled: { color: '#fff', fontSize: 17 },
+  activeSlotInfo: { flex: 1, minWidth: 0, marginLeft: 8 },
+  activeSlotTitle: { color: ink, fontSize: 10, fontWeight: '800' },
+  activeSlotArtist: { color: muted, fontSize: 9, marginTop: 4 },
+  removeSlotButton: { width: 22, height: 22, borderRadius: 8, backgroundColor: '#f5eeee', alignItems: 'center', justifyContent: 'center', marginLeft: 4 },
+  removeSlotText: { color: '#a65e55', fontSize: 17, lineHeight: 19 },
+  emptySlotMark: { color: '#98a39c', fontSize: 16, paddingHorizontal: 4 },
+  activeLibraryHeading: { paddingHorizontal: 23, paddingTop: 3, paddingBottom: 8 },
+  activeLibraryTitle: { color: ink, fontSize: 14, fontWeight: '800' },
+  activeLibraryCopy: { color: muted, fontSize: 10, marginTop: 4 },
+  pickerHeading: { flexDirection: 'row', alignItems: 'center' },
+  pickerCloseButton: { width: 32, height: 32, borderRadius: 11, backgroundColor: '#eff2ee', alignItems: 'center', justifyContent: 'center', marginLeft: 8 },
+  pickerCloseText: { color: muted, fontSize: 22, lineHeight: 25 },
+  linkedTrackOption: { minHeight: 66, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', borderRadius: 14, backgroundColor: '#edf4ee', marginBottom: 15 },
+  linkedOptionEyebrow: { color: green, fontSize: 8, fontWeight: '800', letterSpacing: 0.6 },
+  linkedOptionTitle: { color: ink, fontSize: 12, fontWeight: '800', marginTop: 5 },
+  pickerSectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 },
+  pickerSectionTitle: { color: muted, fontSize: 9, letterSpacing: 1, fontWeight: '800' },
+  pickerManageLink: { color: green, fontSize: 10, fontWeight: '800' },
+  callTrackOption: { minHeight: 62, flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#edf0ed' },
+  callTrackUse: { color: green, fontSize: 9, fontWeight: '800' },
+  emptySlotsNotice: { alignItems: 'center', paddingHorizontal: 20, paddingVertical: 18, borderRadius: 15, backgroundColor: '#f2f4f1', marginTop: 8 },
+  emptySlotsTitle: { color: ink, fontSize: 12, fontWeight: '800' },
+  emptySlotsCopy: { color: muted, fontSize: 10, lineHeight: 15, textAlign: 'center', marginTop: 5, marginBottom: 10 },
   studioPromo: { minHeight: 76, flexDirection: 'row', alignItems: 'center', marginTop: 15, paddingHorizontal: 13, borderRadius: 16, backgroundColor: '#e9eee8' },
   studioPromoIcon: { width: 40, height: 40, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#d6e5d8', marginRight: 11 },
   studioPromoGlyph: { color: green, fontSize: 19 },

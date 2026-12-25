@@ -7,7 +7,8 @@ TuneMe is an Expo / React Native prototype for app-to-app calls with contact-spe
 - Familiar searchable contacts and a contact detail screen.
 - Separate standard-call and music-ring actions.
 - A music library grouped into recorded artists, independent artists, and archived sounds.
-- Link a library item to a contact as their music ring.
+- A dedicated searchable catalogue and four persistent active-track slots for quick call-time selection.
+- Link a library item to a contact as their default music ring, or choose any active track when starting a music call.
 - A ringtone studio screen for assembling a simple sample-based ringtone concept.
 - Persistent local storage for ring choices, custom mix arrangements, and manually added contacts.
 - Optional device-contact import with an explicit permission prompt.
