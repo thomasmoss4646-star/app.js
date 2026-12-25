@@ -1,6 +1,9 @@
 import { StatusBar } from 'expo-status-bar';
-import { useMemo, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Contacts from 'expo-contacts';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  Modal,
   SafeAreaView,
   ScrollView,
   StyleSheet,
@@ -40,6 +43,7 @@ const sampleOptions = [
 const ink = '#18221f';
 const muted = '#75817b';
 const green = '#1f7457';
+const STORAGE_KEY = 'tuneme.app.state.v1';
 
 function ActionButton({ label, onPress, variant = 'primary', icon }) {
   return (
@@ -87,6 +91,11 @@ export default function App() {
   const [query, setQuery] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [selectedContactId, setSelectedContactId] = useState(null);
+  const [deviceContacts, setDeviceContacts] = useState(contacts);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [isAddContactOpen, setIsAddContactOpen] = useState(false);
+  const [newContactName, setNewContactName] = useState('');
+  const [newContactNumber, setNewContactNumber] = useState('');
   const [contactRings, setContactRings] = useState(
     Object.fromEntries(contacts.filter((contact) => contact.ringId).map((contact) => [contact.id, contact.ringId])),
   );
@@ -96,15 +105,42 @@ export default function App() {
   const [composition, setComposition] = useState([]);
   const [ringtoneName, setRingtoneName] = useState('');
   const [savedRingtone, setSavedRingtone] = useState('');
+  const [savedMixes, setSavedMixes] = useState([]);
+  const [hydrated, setHydrated] = useState(false);
 
-  const selectedContact = contacts.find((contact) => contact.id === selectedContactId) ?? null;
+  useEffect(() => {
+    AsyncStorage.getItem(STORAGE_KEY).then((value) => {
+      if (value) {
+        try {
+          const saved = JSON.parse(value);
+          if (saved.contactRings) setContactRings(saved.contactRings);
+          if (saved.savedMixes) setSavedMixes(saved.savedMixes);
+          if (saved.deviceContacts) setDeviceContacts(saved.deviceContacts);
+        } catch {
+          // Ignore malformed local state and keep the app usable.
+        }
+      }
+      setHydrated(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({
+      contactRings,
+      savedMixes,
+      deviceContacts,
+    }));
+  }, [contactRings, savedMixes, deviceContacts, hydrated]);
+
+  const selectedContact = deviceContacts.find((contact) => contact.id === selectedContactId) ?? null;
   const filteredContacts = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
-    return contacts.filter((contact) => {
+    return deviceContacts.filter((contact) => {
       const matchesQuery = !normalizedQuery || contact.name.toLowerCase().includes(normalizedQuery);
       return matchesQuery && (!favoritesOnly || contact.favorite);
     });
-  }, [favoritesOnly, query]);
+  }, [deviceContacts, favoritesOnly, query]);
   const visibleTracks = tracks.filter((track) => {
     const matchesType = libraryType === 'Songs' ? track.kind === 'song' : track.kind === 'sound';
     const matchesGroup = libraryGroup === 'All' || track.group === libraryGroup;
@@ -113,6 +149,65 @@ export default function App() {
 
   function showMessage(text) {
     setMessage(text);
+  }
+
+  async function syncDeviceContacts() {
+    const permission = await Contacts.requestPermissionsAsync();
+    if (permission.status !== 'granted') {
+      showMessage('Contacts permission was not granted. TuneMe can still use the contacts shown here.');
+      return;
+    }
+
+    const result = await Contacts.getContactsAsync({
+      fields: [Contacts.Fields.PhoneNumbers],
+      pageSize: 150,
+    });
+    const imported = result.data
+      .filter((contact) => contact.name && contact.phoneNumbers?.length)
+      .slice(0, 80)
+      .map((contact, index) => {
+        const name = contact.name.trim();
+        const number = contact.phoneNumbers[0].number || 'No number';
+        return {
+          id: `device-${contact.id || index}`,
+          name,
+          subtitle: `Mobile · ${number}`,
+          initials: name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase(),
+          color: ['#f4c9bd', '#c9d8f6', '#d8cee9', '#cbe0ce', '#f1d8a9', '#c7e4e0'][index % 6],
+          favorite: false,
+          ringId: null,
+        };
+      });
+
+    if (imported.length) {
+      setDeviceContacts(imported);
+      showMessage(`Imported ${imported.length} contacts from this device.`);
+    } else {
+      showMessage('No contacts with phone numbers were found.');
+    }
+  }
+
+  function addContact() {
+    const name = newContactName.trim();
+    const number = newContactNumber.trim();
+    if (!name || !number) {
+      showMessage('Enter both a contact name and a phone number.');
+      return;
+    }
+    const id = `manual-${Date.now()}`;
+    setDeviceContacts((current) => [{
+      id,
+      name,
+      subtitle: `Mobile · ${number}`,
+      initials: name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase(),
+      color: '#d9e7de',
+      favorite: false,
+      ringId: null,
+    }, ...current]);
+    setNewContactName('');
+    setNewContactNumber('');
+    setIsAddContactOpen(false);
+    showMessage(`${name} was added.`);
   }
 
   function startCall(mode) {
@@ -154,8 +249,13 @@ export default function App() {
       return;
     }
     const name = ringtoneName.trim() || 'My new ringtone';
+    setSavedMixes((current) => [{
+      id: `mix-${Date.now()}`,
+      name,
+      sampleIds: composition,
+    }, ...current.filter((mix) => mix.name !== name)].slice(0, 20));
     setSavedRingtone(name);
-    showMessage(`“${name}” is saved in this prototype. Audio export and publishing are not connected yet.`);
+    showMessage(`“${name}” is saved on this device.`);
   }
 
   function renderContactList() {
@@ -168,7 +268,7 @@ export default function App() {
           </View>
           <TouchableOpacity
             accessibilityRole="button"
-            onPress={() => showMessage('Profile and settings will be added next.')}
+            onPress={() => setIsProfileOpen(true)}
             style={styles.profileButton}
           >
             <Text style={styles.profileGlyph}>T</Text>
@@ -182,7 +282,7 @@ export default function App() {
           <TouchableOpacity
             accessibilityRole="button"
             accessibilityLabel="Add contact"
-            onPress={() => showMessage('Contact sync and adding contacts are not connected yet.')}
+            onPress={() => setIsAddContactOpen(true)}
             style={styles.addContactButton}
           >
             <Text style={styles.addContactGlyph}>＋</Text>
@@ -480,8 +580,31 @@ export default function App() {
           <TouchableOpacity onPress={saveRingtone} style={styles.buildButton}>
             <Text style={styles.buildButtonText}>✳  Build my ringtone</Text>
           </TouchableOpacity>
-          <Text style={styles.studioFootnote}>Saving is a prototype preview. Audio mixing, exporting, uploads, trend charts, and artist rewards are future features.</Text>
+          <Text style={styles.studioFootnote}>This edition saves mix arrangements locally. Audio playback, rendering, exporting, publishing, and artist rewards require the production audio services.</Text>
           {savedRingtone ? <Text style={styles.savedLabel}>Saved: {savedRingtone}</Text> : null}
+          {savedMixes.length > 0 && (
+            <View style={styles.savedMixes}>
+              <Text style={styles.savedMixesTitle}>Saved on this device</Text>
+              {savedMixes.slice(0, 4).map((mix) => (
+                <TouchableOpacity
+                  key={mix.id}
+                  onPress={() => {
+                    setComposition(mix.sampleIds);
+                    setRingtoneName(mix.name);
+                    showMessage(`“${mix.name}” loaded into the mixer.`);
+                  }}
+                  style={styles.savedMixRow}
+                >
+                  <View style={styles.savedMixIcon}><Text style={styles.savedMixGlyph}>♫</Text></View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.savedMixName}>{mix.name}</Text>
+                    <Text style={styles.savedMixCopy}>{mix.sampleIds.length} sample layers</Text>
+                  </View>
+                  <Text style={styles.rowChevron}>›</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
         </ScrollView>
       </>
     );
@@ -500,6 +623,89 @@ export default function App() {
                 ? renderMusicLibrary()
                 : renderStudio()}
         </View>
+        <Modal
+          visible={isAddContactOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setIsAddContactOpen(false)}
+        >
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <Text style={styles.modalTitle}>Add a contact</Text>
+              <Text style={styles.modalCopy}>Create a local contact for this device.</Text>
+              <TextInput
+                value={newContactName}
+                onChangeText={setNewContactName}
+                placeholder="Name"
+                placeholderTextColor="#9aa49f"
+                style={styles.modalInput}
+              />
+              <TextInput
+                value={newContactNumber}
+                onChangeText={setNewContactNumber}
+                placeholder="Phone number"
+                placeholderTextColor="#9aa49f"
+                keyboardType="phone-pad"
+                style={styles.modalInput}
+              />
+              <TouchableOpacity onPress={addContact} style={styles.modalPrimaryButton}>
+                <Text style={styles.modalPrimaryText}>Add contact</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  setIsAddContactOpen(false);
+                  syncDeviceContacts();
+                }}
+                style={styles.modalSecondaryButton}
+              >
+                <Text style={styles.modalSecondaryText}>Import from my phone</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => setIsAddContactOpen(false)} style={styles.modalCancelButton}>
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+        <Modal
+          visible={isProfileOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setIsProfileOpen(false)}
+        >
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <View style={styles.profileModalHeader}>
+                <View style={styles.profileModalAvatar}><Text style={styles.profileModalAvatarText}>TM</Text></View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>TuneMe</Text>
+                  <Text style={styles.modalCopy}>Personal ring catalogue</Text>
+                </View>
+              </View>
+              <TouchableOpacity onPress={syncDeviceContacts} style={styles.settingsRow}>
+                <View>
+                  <Text style={styles.settingsTitle}>Phone contacts</Text>
+                  <Text style={styles.settingsCopy}>Import contacts with permission</Text>
+                </View>
+                <Text style={styles.rowChevron}>›</Text>
+              </TouchableOpacity>
+              <View style={styles.settingsRow}>
+                <View>
+                  <Text style={styles.settingsTitle}>Saved mixes</Text>
+                  <Text style={styles.settingsCopy}>{savedMixes.length} ring mixes stored</Text>
+                </View>
+              </View>
+              <View style={styles.settingsRow}>
+                <View>
+                  <Text style={styles.settingsTitle}>Calling</Text>
+                  <Text style={styles.settingsCopy}>App-to-app calling service not connected</Text>
+                </View>
+              </View>
+              <TouchableOpacity onPress={() => setIsProfileOpen(false)} style={styles.modalPrimaryButton}>
+                <Text style={styles.modalPrimaryText}>Done</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
         {message ? (
           <TouchableOpacity onPress={() => setMessage('')} style={styles.messageBanner}>
             <Text style={styles.messageText}>{message}</Text>
@@ -668,6 +874,30 @@ const styles = StyleSheet.create({
   buildButtonText: { color: '#fff', fontSize: 12, fontWeight: '800' },
   studioFootnote: { color: '#89948d', textAlign: 'center', fontSize: 9, lineHeight: 14, marginTop: 12 },
   savedLabel: { color: green, fontSize: 11, fontWeight: '700', textAlign: 'center', marginTop: 10 },
+  savedMixes: { marginTop: 17 },
+  savedMixesTitle: { color: ink, fontSize: 11, fontWeight: '800', marginBottom: 7, letterSpacing: 0.6 },
+  savedMixRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: '#e4e9e4' },
+  savedMixIcon: { width: 36, height: 36, borderRadius: 12, backgroundColor: '#e2eee5', alignItems: 'center', justifyContent: 'center', marginRight: 10 },
+  savedMixGlyph: { color: green, fontSize: 16 },
+  savedMixName: { color: ink, fontSize: 12, fontWeight: '700' },
+  savedMixCopy: { color: muted, fontSize: 9, marginTop: 4 },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(18,28,23,0.48)', justifyContent: 'flex-end', padding: 14 },
+  modalCard: { backgroundColor: '#fff', borderRadius: 24, padding: 20, paddingBottom: 16 },
+  modalTitle: { color: ink, fontSize: 20, fontWeight: '800' },
+  modalCopy: { color: muted, fontSize: 11, lineHeight: 16, marginTop: 5, marginBottom: 14 },
+  modalInput: { height: 48, borderRadius: 13, backgroundColor: '#edf0ec', color: ink, paddingHorizontal: 14, marginTop: 8, fontSize: 13 },
+  modalPrimaryButton: { height: 49, borderRadius: 14, backgroundColor: green, alignItems: 'center', justifyContent: 'center', marginTop: 14 },
+  modalPrimaryText: { color: '#fff', fontSize: 12, fontWeight: '800' },
+  modalSecondaryButton: { height: 46, borderRadius: 14, backgroundColor: '#edf2ee', alignItems: 'center', justifyContent: 'center', marginTop: 8 },
+  modalSecondaryText: { color: green, fontSize: 12, fontWeight: '800' },
+  modalCancelButton: { height: 40, alignItems: 'center', justifyContent: 'center', marginTop: 3 },
+  modalCancelText: { color: muted, fontSize: 11, fontWeight: '700' },
+  profileModalHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+  profileModalAvatar: { width: 48, height: 48, borderRadius: 17, backgroundColor: '#dcebe1', alignItems: 'center', justifyContent: 'center', marginRight: 12 },
+  profileModalAvatarText: { color: green, fontSize: 13, fontWeight: '800' },
+  settingsRow: { minHeight: 58, borderBottomWidth: 1, borderBottomColor: '#edf0ed', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  settingsTitle: { color: ink, fontSize: 12, fontWeight: '700' },
+  settingsCopy: { color: muted, fontSize: 10, marginTop: 4 },
   messageBanner: { minHeight: 43, marginHorizontal: 16, marginBottom: 7, borderRadius: 12, backgroundColor: '#23372c', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 13 },
   messageText: { flex: 1, color: '#fff', fontSize: 10, lineHeight: 15 },
   messageClose: { color: '#d5e0d9', fontSize: 20, paddingLeft: 10 },

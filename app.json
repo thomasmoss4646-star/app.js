@@ -7,7 +7,10 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSContactsUsageDescription": "TuneMe uses your phone contacts to link personalised music rings to people you call."
+      }
     },
     "android": {
       "adaptiveIcon": {

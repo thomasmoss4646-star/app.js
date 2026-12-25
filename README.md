@@ -9,6 +9,8 @@ TuneMe is an Expo / React Native prototype for app-to-app calls with contact-spe
 - A music library grouped into recorded artists, independent artists, and archived sounds.
 - Link a library item to a contact as their music ring.
 - A ringtone studio screen for assembling a simple sample-based ringtone concept.
+- Persistent local storage for ring choices, custom mix arrangements, and manually added contacts.
+- Optional device-contact import with an explicit permission prompt.
 
 The screens currently use local sample data. Calls, audio playback, contact permissions, accounts, uploads, cloud storage, advertising, and payouts are not connected yet. A music ring is intended for calls between TuneMe users; it cannot change the ringtone for ordinary cellular calls.
 
