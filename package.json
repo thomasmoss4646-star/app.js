@@ -3,24 +3,34 @@
   "version": "1.0.0",
   "main": "index.js",
   "dependencies": {
+    "@config-plugins/react-native-webrtc": "^15.0.2",
+    "@livekit/react-native": "^3.2.0",
+    "@livekit/react-native-expo-plugin": "^1.2.0",
+    "@livekit/react-native-webrtc": "^150.2.0",
     "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "~58.1.4",
     "expo-av": "^16.0.8",
     "expo-contacts": "~58.0.12",
+    "expo-dev-client": "~58.0.23",
+    "expo-secure-store": "~58.0.4",
     "expo-status-bar": "~58.0.6",
+    "expo-system-ui": "~58.0.7",
+    "livekit-client": "^2.26.3",
     "react": "19.3.0",
     "react-native": "0.88.2"
   },
   "overrides": {
     "minimatch": "^11.0.8",
-    "plist": "^5.0.1"
+    "plist": "^5.0.1",
+    "node-forge": "^1.5.0"
   },
   "scripts": {
     "start": "expo start",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
     "web": "expo start --web",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "test:server": "npm --prefix server test"
   },
   "private": true,
   "devDependencies": {

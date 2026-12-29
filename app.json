@@ -7,12 +7,18 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
+      "bundleIdentifier": "com.thomasmoss4646star.tuneme",
       "supportsTablet": true,
       "infoPlist": {
-        "NSContactsUsageDescription": "TuneMe uses your phone contacts to link personalised music rings to people you call."
+        "NSContactsUsageDescription": "TuneMe uses your phone contacts to link personalised music rings to people you call.",
+        "NSMicrophoneUsageDescription": "TuneMe uses your microphone for app-to-app voice calls."
       }
     },
     "android": {
+      "package": "com.thomasmoss4646star.tuneme",
+      "permissions": [
+        "android.permission.RECORD_AUDIO"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -22,6 +28,11 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      "@livekit/react-native-expo-plugin",
+      "@config-plugins/react-native-webrtc",
+      "expo-secure-store"
+    ]
   }
 }

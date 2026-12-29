@@ -1,7 +1,11 @@
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Contacts from 'expo-contacts';
-import { useEffect, useMemo, useState } from 'react';
+import * as SecureStore from 'expo-secure-store';
+import { Audio } from 'expo-av';
+import { AudioSession } from '@livekit/react-native';
+import { Room, RoomEvent } from 'livekit-client';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   SafeAreaView,
@@ -23,12 +27,14 @@ const contacts = [
 ];
 
 const tracks = [
-  { id: '1', title: 'The Sunny Side', artist: 'Maya Rose', group: 'Recorded artists', kind: 'song', plays: '2.4m', color: '#e8a96a' },
-  { id: '2', title: 'Little Wins', artist: 'The Paper Planes', group: 'Independent artists', kind: 'song', plays: '18k', color: '#97b5dd' },
-  { id: '3', title: 'Tiny Dance Break', artist: 'Loop Lab', group: 'Independent artists', kind: 'song', plays: '8.2k', color: '#c0a3db' },
-  { id: '4', title: 'Sunday Kitchen', artist: 'Maya Rose', group: 'Recorded artists', kind: 'song', plays: '940k', color: '#9cbf9d' },
-  { id: '5', title: 'Old Telephone', artist: 'TuneMe Archive', group: 'Archived sounds', kind: 'sound', plays: 'Classic', color: '#e2a99d' },
-  { id: '6', title: 'Cheeky Squeak', artist: 'TuneMe Archive', group: 'Archived sounds', kind: 'sound', plays: 'Popular', color: '#ebc46e' },
+  { id: '1', title: 'Sunny Side Loop', artist: 'TuneMe Generator', group: 'Generated demos', kind: 'song', plays: 'Demo', color: '#e8a96a' },
+  { id: '2', title: 'Paper Plane Parade', artist: 'TuneMe Generator', group: 'Generated demos', kind: 'song', plays: 'Demo', color: '#97b5dd' },
+  { id: '3', title: 'Tiny Dance Break', artist: 'TuneMe Generator', group: 'Generated demos', kind: 'song', plays: 'Demo', color: '#c0a3db' },
+  { id: '4', title: 'Sunday Sunrise', artist: 'TuneMe Generator', group: 'Generated demos', kind: 'song', plays: 'Demo', color: '#9cbf9d' },
+  { id: '5', title: 'Dialtone Disco', artist: 'TuneMe Generator', group: 'Generated demos', kind: 'song', plays: 'Demo', color: '#e2a99d' },
+  { id: '6', title: 'Rubberduck Rocket', artist: 'TuneMe Generator', group: 'Generated demos', kind: 'song', plays: 'Demo', color: '#ebc46e' },
+  { id: '7', title: 'Bouncy Spring', artist: 'TuneMe Generator', group: 'Generated sounds', kind: 'sound', plays: 'Demo', color: '#e9b46b' },
+  { id: '8', title: 'Doodle Pop', artist: 'TuneMe Generator', group: 'Generated sounds', kind: 'sound', plays: 'Demo', color: '#bb9cda' },
 ];
 
 const sampleOptions = [
@@ -44,6 +50,31 @@ const ink = '#18221f';
 const muted = '#75817b';
 const green = '#1f7457';
 const STORAGE_KEY = 'tuneme.app.state.v1';
+const CALL_API_URL = process.env.EXPO_PUBLIC_CALL_API_URL?.replace(/\/$/, '') || '';
+
+async function callApi(path, { token, method = 'GET', body } = {}) {
+  if (!CALL_API_URL) throw new Error('Set EXPO_PUBLIC_CALL_API_URL to the HTTPS address of the TuneMe call service.');
+  const serviceUrl = new URL(CALL_API_URL);
+  if (serviceUrl.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(serviceUrl.hostname)) {
+    throw new Error('The TuneMe call service must use HTTPS.');
+  }
+  const response = await fetch(`${CALL_API_URL}${path}`, {
+    method,
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error('The call service returned an invalid response.');
+  }
+  if (!response.ok) throw new Error(result.error || `Call service error (${response.status}).`);
+  return result;
+}
 
 function ActionButton({ label, onPress, variant = 'primary', icon }) {
   return (
@@ -58,7 +89,7 @@ function ActionButton({ label, onPress, variant = 'primary', icon }) {
   );
 }
 
-function TrackRow({ track, selected, inActiveSlots, canLink, onSelect, onPreview, onToggleSlot }) {
+function TrackRow({ track, selected, inActiveSlots, canLink, previewing, onSelect, onPreview, onToggleSlot }) {
   return (
     <View style={styles.trackRow}>
       <TouchableOpacity
@@ -67,7 +98,7 @@ function TrackRow({ track, selected, inActiveSlots, canLink, onSelect, onPreview
         onPress={onPreview}
         style={[styles.albumArt, { backgroundColor: track.color }]}
       >
-        <Text style={styles.albumGlyph}>{track.kind === 'song' ? '♫' : '◖'}</Text>
+        <Text style={styles.albumGlyph}>{previewing ? 'Ⅱ' : track.kind === 'song' ? '▶' : '◖'}</Text>
       </TouchableOpacity>
       <TouchableOpacity style={styles.trackInfo} onPress={onSelect}>
         <Text style={styles.trackTitle}>{track.title}</Text>
@@ -109,6 +140,56 @@ export default function App() {
   const [isCallTrackPickerOpen, setIsCallTrackPickerOpen] = useState(false);
   const [newContactName, setNewContactName] = useState('');
   const [newContactNumber, setNewContactNumber] = useState('');
+  const [newContactHandle, setNewContactHandle] = useState('');
+  const [contactHandles, setContactHandles] = useState({});
+  const [authToken, setAuthToken] = useState('');
+  const [account, setAccount] = useState(null);
+  const [authMode, setAuthMode] = useState('login');
+  const [authUsername, setAuthUsername] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authInviteCode, setAuthInviteCode] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [previewingId, setPreviewingId] = useState(null);
+  const [incomingCall, setIncomingCall] = useState(null);
+  const [activeCall, setActiveCall] = useState(null);
+  const [callBusy, setCallBusy] = useState(false);
+  const [microphoneEnabled, setMicrophoneEnabled] = useState(true);
+  const ringSound = useRef(null);
+  const previewSound = useRef(null);
+  const liveKitRoom = useRef(null);
+  const incomingCallId = useRef(null);
+
+  const connectToCall = useCallback(async (callId) => {
+    if (!authToken) return;
+    try {
+      const { serverUrl, token } = await callApi(`/calls/${callId}/token`, {
+        token: authToken,
+        method: 'POST',
+      });
+      await AudioSession.startAudioSession();
+      const room = new Room();
+      await room.connect(serverUrl, token);
+      await room.localParticipant.setMicrophoneEnabled(true);
+      liveKitRoom.current = room;
+      room.on(RoomEvent.Disconnected, () => {
+        if (liveKitRoom.current === room) {
+          liveKitRoom.current = null;
+          AudioSession.stopAudioSession().catch(() => {});
+          callApi(`/calls/${callId}/end`, { token: authToken, method: 'POST' }).catch(() => {});
+          setActiveCall(null);
+          showMessage('Call disconnected.');
+        }
+      });
+      setMicrophoneEnabled(true);
+      setActiveCall((current) => current ? { ...current, status: 'connected' } : current);
+    } catch (error) {
+      await AudioSession.stopAudioSession().catch(() => {});
+      await callApi(`/calls/${callId}/end`, { token: authToken, method: 'POST' }).catch(() => {});
+      setActiveCall(null);
+      showMessage(`Could not connect audio: ${error.message}`);
+    }
+  }, [authToken]);
+
   const [contactRings, setContactRings] = useState(
     Object.fromEntries(contacts.filter((contact) => contact.ringId).map((contact) => [contact.id, contact.ringId])),
   );
@@ -125,20 +206,51 @@ export default function App() {
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
-    AsyncStorage.getItem(STORAGE_KEY).then((value) => {
-      if (value) {
-        try {
-          const saved = JSON.parse(value);
-          if (saved.contactRings) setContactRings(saved.contactRings);
-          if (saved.activeTrackIds) setActiveTrackIds(saved.activeTrackIds.slice(0, 4));
-          if (saved.savedMixes) setSavedMixes(saved.savedMixes);
-          if (saved.deviceContacts) setDeviceContacts(saved.deviceContacts);
-        } catch {
-          // Ignore malformed local state and keep the app usable.
+    let active = true;
+    async function restoreState() {
+      try {
+        const [value, storedToken] = await Promise.all([
+          AsyncStorage.getItem(STORAGE_KEY),
+          SecureStore.getItemAsync('tuneme.session'),
+        ]);
+        if (!active) return;
+        if (value) {
+          try {
+            const saved = JSON.parse(value);
+            if (saved.contactRings) setContactRings(saved.contactRings);
+            if (saved.activeTrackIds) setActiveTrackIds(saved.activeTrackIds.slice(0, 4));
+            if (saved.savedMixes) setSavedMixes(saved.savedMixes);
+            if (saved.deviceContacts) setDeviceContacts(saved.deviceContacts);
+            if (saved.contactHandles) setContactHandles(saved.contactHandles);
+            if (saved.account) setAccount(saved.account);
+            if (saved.authToken && !storedToken) {
+              await SecureStore.setItemAsync('tuneme.session', saved.authToken);
+              await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({
+                ...saved,
+                authToken: undefined,
+              }));
+            }
+          } catch {
+            showMessage('Saved app data could not be fully restored. Your session is stored separately and securely.');
+          }
         }
+        if (storedToken) setAuthToken(storedToken);
+        else if (value) {
+          try {
+            const saved = JSON.parse(value);
+            if (saved.authToken) setAuthToken(saved.authToken);
+          } catch {
+            // Invalid old state is discarded; valid local data remains usable.
+          }
+        }
+      } catch {
+        if (active) showMessage('Secure local storage is unavailable on this device.');
+      } finally {
+        if (active) setHydrated(true);
       }
-      setHydrated(true);
-    });
+    }
+    restoreState();
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -148,8 +260,147 @@ export default function App() {
       activeTrackIds,
       savedMixes,
       deviceContacts,
-    }));
-  }, [contactRings, activeTrackIds, savedMixes, deviceContacts, hydrated]);
+      contactHandles,
+      account,
+    })).catch(() => showMessage('Could not save your app settings on this device.'));
+  }, [contactRings, activeTrackIds, savedMixes, deviceContacts, contactHandles, account, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const operation = authToken
+      ? SecureStore.setItemAsync('tuneme.session', authToken)
+      : SecureStore.deleteItemAsync('tuneme.session');
+    operation.catch(() => showMessage('Could not securely save your beta session.'));
+  }, [authToken, hydrated]);
+
+  useEffect(() => () => {
+    if (previewSound.current) {
+      previewSound.current.stopAsync().catch(() => {});
+      previewSound.current.unloadAsync().catch(() => {});
+      previewSound.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authToken || !CALL_API_URL) return undefined;
+    let active = true;
+    callApi('/auth/me', { token: authToken }).then(({ user }) => {
+      if (active) setAccount(user);
+    }).catch(() => {
+      if (active) {
+        setAuthToken('');
+        setAccount(null);
+        showMessage('Your beta session expired. Sign in again to make calls.');
+      }
+    });
+    return () => { active = false; };
+  }, [authToken]);
+
+  useEffect(() => {
+    if (!authToken || !CALL_API_URL || activeCall?.id) return undefined;
+    let active = true;
+    let checking = false;
+    const checkIncoming = async () => {
+      if (checking || incomingCallId.current) return;
+      checking = true;
+      try {
+        const { calls } = await callApi('/calls/incoming', { token: authToken });
+        if (!active || !calls.length) return;
+        const call = calls[0];
+        incomingCallId.current = call.id;
+        setIncomingCall(call);
+        await Audio.setAudioModeAsync({
+          playsInSilentModeIOS: true,
+          staysActiveInBackground: false,
+          shouldDuckAndroid: false,
+        });
+        const sound = await Audio.Sound.createAsync(
+          { uri: `${CALL_API_URL}/tracks/${call.trackId}/ring.wav` },
+          { shouldPlay: true, isLooping: true },
+        );
+        if (!active || incomingCallId.current !== call.id) {
+          await sound.sound.unloadAsync();
+          return;
+        }
+        ringSound.current = sound.sound;
+      } catch (error) {
+        if (active && !String(error.message).includes('Sign in')) showMessage(error.message);
+      } finally {
+        checking = false;
+      }
+    };
+    checkIncoming();
+    const interval = setInterval(checkIncoming, 2500);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      if (ringSound.current) {
+        ringSound.current.stopAsync().catch(() => {});
+        ringSound.current.unloadAsync().catch(() => {});
+        ringSound.current = null;
+      }
+    };
+  }, [authToken, activeCall?.id]);
+
+  useEffect(() => {
+    if (!authToken || !incomingCall?.id) return undefined;
+    let active = true;
+    const checkIncomingStatus = async () => {
+      try {
+        const { call } = await callApi(`/calls/${incomingCall.id}`, { token: authToken });
+        if (active && call.status !== 'ringing') {
+          incomingCallId.current = null;
+          if (ringSound.current) {
+            await ringSound.current.stopAsync().catch(() => {});
+            await ringSound.current.unloadAsync().catch(() => {});
+            ringSound.current = null;
+          }
+          setIncomingCall(null);
+          if (call.status === 'expired' || call.status === 'ended') showMessage('The incoming call ended.');
+        }
+      } catch (error) {
+        if (active) showMessage(error.message);
+      }
+    };
+    const interval = setInterval(checkIncomingStatus, 1500);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [authToken, incomingCall?.id]);
+
+  useEffect(() => {
+    if (!authToken || !activeCall?.id || activeCall.role !== 'caller' || activeCall.status !== 'ringing') return undefined;
+    let active = true;
+    let checking = false;
+    const checkCall = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        const { call } = await callApi(`/calls/${activeCall.id}`, { token: authToken });
+        if (!active) return;
+        if (call.status === 'accepted') {
+          setActiveCall((current) => ({ ...current, status: 'connecting', connecting: true }));
+          await connectToCall(call.id);
+        } else if (['declined', 'expired', 'ended'].includes(call.status)) {
+          setActiveCall(null);
+          showMessage(call.status === 'declined' ? 'The call was declined.' : 'The call ended.');
+        }
+      } catch (error) {
+        if (active) {
+          setActiveCall(null);
+          showMessage(error.message);
+        }
+      } finally {
+        checking = false;
+      }
+    };
+    const interval = setInterval(checkCall, 1800);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [authToken, activeCall?.id, activeCall?.role, activeCall?.status, connectToCall]);
 
   const selectedContact = deviceContacts.find((contact) => contact.id === selectedContactId) ?? null;
   const filteredContacts = useMemo(() => {
@@ -178,6 +429,40 @@ export default function App() {
 
   function showMessage(text) {
     setMessage(text);
+  }
+
+  async function togglePreview(track) {
+    if (previewSound.current) {
+      const currentId = previewingId;
+      const sound = previewSound.current;
+      previewSound.current = null;
+      setPreviewingId(null);
+      await sound.stopAsync().catch(() => {});
+      await sound.unloadAsync().catch(() => {});
+      if (currentId === track.id) return;
+    }
+    if (!CALL_API_URL) {
+      showMessage('Configure the call service to preview generated tracks.');
+      return;
+    }
+    try {
+      await callApi('/health');
+      const { sound } = await Audio.Sound.createAsync(
+        { uri: `${CALL_API_URL}/tracks/${track.id}/ring.wav` },
+        { shouldPlay: true },
+      );
+      previewSound.current = sound;
+      setPreviewingId(track.id);
+      sound.setOnPlaybackStatusUpdate((status) => {
+        if (status.isLoaded && status.didJustFinish) {
+          if (previewSound.current === sound) previewSound.current = null;
+          setPreviewingId(null);
+          sound.unloadAsync().catch(() => {});
+        }
+      });
+    } catch (error) {
+      showMessage(`Could not play track preview: ${error.message}`);
+    }
   }
 
   async function syncDeviceContacts() {
@@ -233,19 +518,61 @@ export default function App() {
       favorite: false,
       ringId: null,
     }, ...current]);
+    if (newContactHandle.trim()) {
+      setContactHandles((current) => ({ ...current, [id]: newContactHandle.trim().toLowerCase() }));
+    }
     setNewContactName('');
     setNewContactNumber('');
+    setNewContactHandle('');
     setIsAddContactOpen(false);
     showMessage(`${name} was added.`);
   }
 
-  function startCall(mode, selectedTrackId = null) {
+  async function startCall(mode, selectedTrackId = null) {
     if (!selectedContact) return;
-    const ringId = selectedTrackId || contactRings[selectedContact.id];
-    const ringTitle = mode === 'music'
-      ? tracks.find((track) => track.id === ringId)?.title
-      : 'the standard TuneMe ring';
-    showMessage(`${mode === 'music' ? 'Music ring' : 'Standard call'} preview for ${selectedContact.name}: ${ringTitle}.`);
+    if (!CALL_API_URL) {
+      showMessage('Set EXPO_PUBLIC_CALL_API_URL and configure the call service to place internet calls.');
+      setIsProfileOpen(true);
+      return;
+    }
+    if (!authToken || !account) {
+      showMessage('Sign in with a private-beta account before placing calls.');
+      setIsProfileOpen(true);
+      return;
+    }
+    const toUsername = contactHandles[selectedContact.id]?.trim().toLowerCase();
+    if (!toUsername) {
+      showMessage(`Add ${selectedContact.name}’s TuneMe username to this contact first.`);
+      return;
+    }
+    const trackId = mode === 'music'
+      ? selectedTrackId || contactRings[selectedContact.id]
+      : 'standard';
+    if (!trackId) {
+      showMessage(`Choose a ring tune for ${selectedContact.name} or select an active track.`);
+      setIsCallTrackPickerOpen(true);
+      return;
+    }
+    setCallBusy(true);
+    try {
+      const { call } = await callApi('/calls', {
+        token: authToken,
+        method: 'POST',
+        body: { toUsername, trackId, mode },
+      });
+      setActiveCall({
+        ...call,
+        role: 'caller',
+        status: 'ringing',
+        contactName: selectedContact.name,
+      });
+      setIsCallTrackPickerOpen(false);
+      showMessage(`Calling ${selectedContact.name}…`);
+    } catch (error) {
+      showMessage(error.message);
+    } finally {
+      setCallBusy(false);
+    }
   }
 
   function linkTrack(track) {
@@ -256,6 +583,160 @@ export default function App() {
     }
     setContactRings((current) => ({ ...current, [selectedContact.id]: track.id }));
     showMessage(`“${track.title}” is now linked to ${selectedContact.name}.`);
+  }
+
+  async function submitAuth() {
+    if (!CALL_API_URL) {
+      showMessage('The call-service address has not been configured for this app build.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const route = authMode === 'register' ? '/auth/register' : '/auth/login';
+      const result = await callApi(route, {
+        method: 'POST',
+        body: {
+          username: authUsername,
+          password: authPassword,
+          ...(authMode === 'register' ? { inviteCode: authInviteCode } : {}),
+        },
+      });
+      setAuthToken(result.accessToken);
+      setAccount(result.user);
+      setAuthPassword('');
+      setAuthInviteCode('');
+      setIsProfileOpen(false);
+      showMessage(`Signed in as @${result.user.username}.`);
+    } catch (error) {
+      showMessage(error.message);
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function signOut() {
+    if (authToken) {
+      await callApi('/auth/logout', { token: authToken, method: 'POST' }).catch(() => {});
+    }
+    setAuthToken('');
+    setAccount(null);
+    setIncomingCall(null);
+    setIsProfileOpen(false);
+    showMessage('Signed out of the private beta.');
+  }
+
+  async function stopCall() {
+    const call = activeCall || incomingCall;
+    incomingCallId.current = null;
+    if (ringSound.current) {
+      await ringSound.current.stopAsync().catch(() => {});
+      await ringSound.current.unloadAsync().catch(() => {});
+      ringSound.current = null;
+    }
+    if (call && authToken) {
+      const action = call.status === 'ringing' && call.role === 'caller' ? 'cancel' : 'end';
+      await callApi(`/calls/${call.id}/${action}`, { token: authToken, method: 'POST' }).catch(() => {});
+    }
+    if (liveKitRoom.current) {
+      const room = liveKitRoom.current;
+      liveKitRoom.current = null;
+      await room.disconnect().catch(() => {});
+    }
+    await AudioSession.stopAudioSession().catch(() => {});
+    setIncomingCall(null);
+    setActiveCall(null);
+    showMessage('Call ended.');
+  }
+
+  async function acceptIncomingCall() {
+    if (!incomingCall || !authToken) return;
+    setCallBusy(true);
+    try {
+      await callApi(`/calls/${incomingCall.id}/accept`, { token: authToken, method: 'POST' });
+      if (ringSound.current) {
+        await ringSound.current.stopAsync().catch(() => {});
+        await ringSound.current.unloadAsync().catch(() => {});
+        ringSound.current = null;
+      }
+      incomingCallId.current = null;
+      const call = incomingCall;
+      setIncomingCall(null);
+      setActiveCall({ ...call, role: 'receiver', status: 'connecting', connecting: true });
+      await connectToCall(call.id);
+    } catch (error) {
+      incomingCallId.current = null;
+      setIncomingCall(null);
+      showMessage(error.message);
+    } finally {
+      setCallBusy(false);
+    }
+  }
+
+  async function declineIncomingCall() {
+    if (!incomingCall || !authToken) return;
+    try {
+      await callApi(`/calls/${incomingCall.id}/decline`, { token: authToken, method: 'POST' });
+    } catch (error) {
+      showMessage(error.message);
+    } finally {
+      incomingCallId.current = null;
+      if (ringSound.current) {
+        await ringSound.current.stopAsync().catch(() => {});
+        await ringSound.current.unloadAsync().catch(() => {});
+        ringSound.current = null;
+      }
+      setIncomingCall(null);
+    }
+  }
+
+  async function blockIncomingCaller() {
+    if (!incomingCall || !authToken) return;
+    try {
+      await callApi('/blocks', {
+        token: authToken,
+        method: 'POST',
+        body: { username: incomingCall.fromUsername },
+      });
+      showMessage(`@${incomingCall.fromUsername} is blocked.`);
+    } catch (error) {
+      showMessage(error.message);
+    } finally {
+      await declineIncomingCall();
+    }
+  }
+
+  async function reportIncomingCaller() {
+    if (!incomingCall || !authToken) return;
+    try {
+      await callApi('/reports', {
+        token: authToken,
+        method: 'POST',
+        body: {
+          username: incomingCall.fromUsername,
+          callId: incomingCall.id,
+          reason: 'Reported by recipient from the incoming call screen.',
+        },
+      });
+      showMessage(`@${incomingCall.fromUsername} was reported.`);
+    } catch (error) {
+      showMessage(error.message);
+    } finally {
+      await declineIncomingCall();
+    }
+  }
+
+  async function blockContact(contact) {
+    const username = contactHandles[contact.id]?.trim().toLowerCase();
+    if (!authToken || !username) {
+      showMessage('Sign in and add this person’s TuneMe username before blocking them.');
+      return;
+    }
+    try {
+      await callApi('/blocks', { token: authToken, method: 'POST', body: { username } });
+      showMessage(`@${username} is blocked from calling you.`);
+    } catch (error) {
+      showMessage(error.message);
+    }
   }
 
   function toggleActiveTrack(track) {
@@ -414,7 +895,30 @@ export default function App() {
           </View>
           <Text style={styles.detailName}>{selectedContact.name}</Text>
           <Text style={styles.detailPhone}>{selectedContact.subtitle}</Text>
-          <View style={styles.onlineTag}><View style={styles.onlineDot} /><Text style={styles.onlineText}>TuneMe contact</Text></View>
+          <View style={styles.onlineTag}>
+            <View style={[styles.onlineDot, !contactHandles[selectedContact.id] && styles.offlineDot]} />
+            <Text style={styles.onlineText}>{contactHandles[selectedContact.id] ? 'TuneMe username linked' : 'TuneMe username needed'}</Text>
+          </View>
+        </View>
+        <View style={styles.handleCard}>
+          <Text style={styles.sectionEyebrow}>TUNEME ACCOUNT</Text>
+          <View style={styles.handleInputRow}>
+            <Text style={styles.handlePrefix}>@</Text>
+            <TextInput
+              accessibilityLabel={`TuneMe username for ${selectedContact.name}`}
+              value={contactHandles[selectedContact.id] || ''}
+              onChangeText={(value) => setContactHandles((current) => ({ ...current, [selectedContact.id]: value.replace(/^@/, '').toLowerCase() }))}
+              placeholder="Their TuneMe username"
+              placeholderTextColor="#9aa49f"
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={styles.handleInput}
+            />
+            <View style={styles.connectedIndicator}>
+              <Text style={styles.connectedIndicatorText}>{contactHandles[selectedContact.id] ? 'SET' : 'LINK'}</Text>
+            </View>
+          </View>
+          <Text style={styles.handleHelp}>Connect a contact to the username they registered with.</Text>
         </View>
         <View style={styles.callActions}>
           <ActionButton
@@ -426,7 +930,15 @@ export default function App() {
           <ActionButton
             label="Music ring"
             icon="♫"
-            onPress={() => setIsCallTrackPickerOpen(true)}
+            onPress={() => {
+              if (!CALL_API_URL || !authToken) {
+                startCall('music');
+              } else if (!contactHandles[selectedContact.id]) {
+                showMessage(`Add ${selectedContact.name}’s TuneMe username to place a call.`);
+              } else {
+                setIsCallTrackPickerOpen(true);
+              }
+            }}
           />
         </View>
         <View style={styles.ringCard}>
@@ -456,14 +968,17 @@ export default function App() {
           <Text style={styles.noticeIcon}>i</Text>
           <Text style={styles.noticeText}>Music rings work for calls between TuneMe users. They do not change a normal mobile call ringtone.</Text>
         </View>
+        <TouchableOpacity onPress={() => blockContact(selectedContact)} style={styles.blockContactButton}>
+          <Text style={styles.blockContactText}>Block this TuneMe account</Text>
+        </TouchableOpacity>
       </View>
     );
   }
 
   function renderMusicLibrary() {
     const groups = libraryType === 'Songs'
-      ? ['All', 'Recorded artists', 'Independent artists']
-      : ['All', 'Archived sounds'];
+      ? ['All', 'Generated demos']
+      : ['All', 'Generated sounds'];
     return (
       <>
         <View style={styles.topBar}>
@@ -536,8 +1051,8 @@ export default function App() {
           </Text>
           <Text style={styles.libraryIntroCopy}>
             {libraryType === 'Songs'
-              ? 'Browse established favourites and discover independent artists.'
-              : 'Classic archived tones, with more sounds on the way.'}
+              ? 'Original procedurally generated melodies for trying out music calls.'
+              : 'Original synthesized sound effects for testing ringtone playback.'}
           </Text>
         </View>
         <ScrollView contentContainerStyle={styles.trackList} showsVerticalScrollIndicator={false}>
@@ -548,7 +1063,8 @@ export default function App() {
               selected={Boolean(selectedContact && contactRings[selectedContact.id] === track.id)}
               inActiveSlots={activeTrackIds.includes(track.id)}
               canLink={Boolean(selectedContact)}
-              onPreview={() => showMessage(`Preview for “${track.title}” is not connected in this prototype.`)}
+              previewing={previewingId === track.id}
+              onPreview={() => togglePreview(track)}
               onSelect={() => linkTrack(track)}
               onToggleSlot={() => toggleActiveTrack(track)}
             />
@@ -649,7 +1165,8 @@ export default function App() {
               selected={Boolean(selectedContact && contactRings[selectedContact.id] === track.id)}
               inActiveSlots={activeTrackIds.includes(track.id)}
               canLink={Boolean(selectedContact)}
-              onPreview={() => showMessage(`Preview for “${track.title}” is not connected in this prototype.`)}
+              previewing={previewingId === track.id}
+              onPreview={() => togglePreview(track)}
               onSelect={() => linkTrack(track)}
               onToggleSlot={() => toggleActiveTrack(track)}
             />
@@ -870,6 +1387,77 @@ export default function App() {
           </View>
         </Modal>
         <Modal
+          visible={Boolean(incomingCall)}
+          transparent
+          animationType="slide"
+          onRequestClose={declineIncomingCall}
+        >
+          <View style={styles.modalBackdrop}>
+            <View style={styles.callModalCard}>
+              <View style={styles.incomingPulse}><Text style={styles.incomingPulseGlyph}>♫</Text></View>
+              <Text style={styles.callEyebrow}>INCOMING TUNEME CALL</Text>
+              <Text style={styles.callModalName}>@{incomingCall?.fromUsername}</Text>
+              <Text style={styles.callModalTrack}>Ringing with “{incomingCall?.trackTitle}”</Text>
+              <View style={styles.callModalActions}>
+                <TouchableOpacity disabled={callBusy} onPress={declineIncomingCall} style={styles.declineButton}>
+                  <Text style={styles.declineButtonText}>Decline</Text>
+                </TouchableOpacity>
+                <TouchableOpacity disabled={callBusy} onPress={acceptIncomingCall} style={styles.acceptButton}>
+                  <Text style={styles.acceptButtonText}>{callBusy ? 'Connecting…' : 'Answer'}</Text>
+                </TouchableOpacity>
+              </View>
+              <View style={styles.safetyActions}>
+                <TouchableOpacity onPress={blockIncomingCaller}>
+                  <Text style={styles.safetyActionText}>Block caller</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={reportIncomingCaller}>
+                  <Text style={styles.safetyActionText}>Report</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+        <Modal
+          visible={Boolean(activeCall)}
+          transparent
+          animationType="slide"
+          onRequestClose={stopCall}
+        >
+          <View style={styles.modalBackdrop}>
+            <View style={styles.callModalCard}>
+              <View style={[styles.incomingPulse, activeCall?.status === 'connected' && styles.connectedPulse]}>
+                <Text style={styles.incomingPulseGlyph}>{activeCall?.status === 'connected' ? '☎' : '♫'}</Text>
+              </View>
+              <Text style={styles.callEyebrow}>
+                {activeCall?.status === 'connected' ? 'CONNECTED' : activeCall?.status === 'ringing' ? 'RINGING' : 'CONNECTING'}
+              </Text>
+              <Text style={styles.callModalName}>{activeCall?.contactName || `@${activeCall?.fromUsername || activeCall?.toUsername}`}</Text>
+              <Text style={styles.callModalTrack}>“{activeCall?.trackTitle || tracks.find((track) => track.id === activeCall?.trackId)?.title}”</Text>
+              {activeCall?.status === 'connected' && (
+                <TouchableOpacity
+                  onPress={async () => {
+                    if (!liveKitRoom.current) return;
+                    try {
+                      await liveKitRoom.current.localParticipant.setMicrophoneEnabled(!microphoneEnabled);
+                      setMicrophoneEnabled((enabled) => !enabled);
+                    } catch (error) {
+                      showMessage(`Microphone error: ${error.message}`);
+                    }
+                  }}
+                  style={[styles.micButton, !microphoneEnabled && styles.micButtonMuted]}
+                >
+                  <Text style={styles.micButtonText}>{microphoneEnabled ? 'Microphone on' : 'Microphone muted'}</Text>
+                </TouchableOpacity>
+              )}
+              <View style={styles.callModalActions}>
+                <TouchableOpacity onPress={stopCall} style={styles.declineButton}>
+                  <Text style={styles.declineButtonText}>{activeCall?.status === 'ringing' ? 'Cancel call' : 'End call'}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+        <Modal
           visible={isAddContactOpen}
           transparent
           animationType="fade"
@@ -892,6 +1480,14 @@ export default function App() {
                 placeholder="Phone number"
                 placeholderTextColor="#9aa49f"
                 keyboardType="phone-pad"
+                style={styles.modalInput}
+              />
+              <TextInput
+                value={newContactHandle}
+                onChangeText={setNewContactHandle}
+                placeholder="TuneMe username (optional)"
+                placeholderTextColor="#9aa49f"
+                autoCapitalize="none"
                 style={styles.modalInput}
               />
               <TouchableOpacity onPress={addContact} style={styles.modalPrimaryButton}>
@@ -927,6 +1523,71 @@ export default function App() {
                   <Text style={styles.modalCopy}>Personal ring catalogue</Text>
                 </View>
               </View>
+              {!CALL_API_URL ? (
+                <View style={styles.backendNotice}>
+                  <Text style={styles.backendNoticeText}>Internet calling is not configured in this build. Set EXPO_PUBLIC_CALL_API_URL to the call-service HTTPS URL, then create a new development build.</Text>
+                </View>
+              ) : account ? (
+                <View style={styles.accountCard}>
+                  <Text style={styles.accountStatus}>SIGNED IN</Text>
+                  <Text style={styles.accountName}>@{account.username}</Text>
+                  <TouchableOpacity onPress={signOut} style={styles.modalSecondaryButton}>
+                    <Text style={styles.modalSecondaryText}>Sign out</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <View style={styles.authCard}>
+                  <Text style={styles.authHeading}>{authMode === 'register' ? 'Join the private beta' : 'Sign in to TuneMe'}</Text>
+                  <Text style={styles.authHelp}>
+                    {authMode === 'register'
+                      ? 'You need a one-use invitation code from the beta owner.'
+                      : 'Use your private beta username and password.'}
+                  </Text>
+                  <TextInput
+                    accessibilityLabel="TuneMe username"
+                    value={authUsername}
+                    onChangeText={setAuthUsername}
+                    placeholder="Username"
+                    placeholderTextColor="#9aa49f"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={styles.modalInput}
+                  />
+                  <TextInput
+                    accessibilityLabel="TuneMe password"
+                    value={authPassword}
+                    onChangeText={setAuthPassword}
+                    placeholder="Password (12+ characters)"
+                    placeholderTextColor="#9aa49f"
+                    secureTextEntry
+                    style={styles.modalInput}
+                  />
+                  {authMode === 'register' && (
+                    <TextInput
+                      accessibilityLabel="Private beta invitation code"
+                      value={authInviteCode}
+                      onChangeText={setAuthInviteCode}
+                      placeholder="One-use invite code"
+                      placeholderTextColor="#9aa49f"
+                      autoCapitalize="none"
+                      style={styles.modalInput}
+                    />
+                  )}
+                  <TouchableOpacity disabled={authBusy} onPress={submitAuth} style={styles.modalPrimaryButton}>
+                    <Text style={styles.modalPrimaryText}>
+                      {authBusy ? 'Please wait…' : authMode === 'register' ? 'Create beta account' : 'Sign in'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setAuthMode((current) => current === 'login' ? 'register' : 'login')}
+                    style={styles.authModeButton}
+                  >
+                    <Text style={styles.modalSecondaryText}>
+                      {authMode === 'login' ? 'Have an invite? Create account' : 'Already registered? Sign in'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
               <TouchableOpacity onPress={syncDeviceContacts} style={styles.settingsRow}>
                 <View>
                   <Text style={styles.settingsTitle}>Phone contacts</Text>
@@ -942,8 +1603,8 @@ export default function App() {
               </View>
               <View style={styles.settingsRow}>
                 <View>
-                  <Text style={styles.settingsTitle}>Calling</Text>
-                  <Text style={styles.settingsCopy}>App-to-app calling service not connected</Text>
+                  <Text style={styles.settingsTitle}>Internet calls</Text>
+                  <Text style={styles.settingsCopy}>{activeCall ? 'Call in progress' : CALL_API_URL ? 'Invite-only WebRTC beta' : 'Call service not configured'}</Text>
                 </View>
               </View>
               <TouchableOpacity onPress={() => setIsProfileOpen(false)} style={styles.modalPrimaryButton}>
@@ -1044,6 +1705,13 @@ const styles = StyleSheet.create({
   onlineTag: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#e4f0e7', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 15, marginTop: 12 },
   onlineDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: green, marginRight: 6 },
   onlineText: { color: green, fontSize: 10, fontWeight: '700' },
+  handleCard: { padding: 14, borderRadius: 15, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e9ede8', marginBottom: 14 },
+  handleInputRow: { height: 40, flexDirection: 'row', alignItems: 'center', marginTop: 5 },
+  handlePrefix: { color: green, fontSize: 14, fontWeight: '800', marginRight: 5 },
+  handleInput: { flex: 1, color: ink, fontSize: 12, paddingVertical: 0 },
+  connectedIndicator: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8, backgroundColor: '#e9f1ea' },
+  connectedIndicatorText: { color: green, fontSize: 8, fontWeight: '800' },
+  handleHelp: { color: muted, fontSize: 9, marginTop: 4 },
   callActions: { flexDirection: 'row', gap: 10, marginBottom: 25 },
   actionButton: { flex: 1, height: 55, borderRadius: 15, backgroundColor: green, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   secondaryButton: { backgroundColor: '#e9eeea' },
@@ -1062,6 +1730,8 @@ const styles = StyleSheet.create({
   noticeCard: { marginTop: 14, borderRadius: 13, backgroundColor: '#eff2ee', padding: 13, flexDirection: 'row', alignItems: 'flex-start' },
   noticeIcon: { width: 17, height: 17, borderRadius: 9, overflow: 'hidden', textAlign: 'center', color: '#fff', backgroundColor: '#88968d', fontSize: 11, fontWeight: '700', marginRight: 9 },
   noticeText: { flex: 1, color: '#65736a', fontSize: 10, lineHeight: 15 },
+  blockContactButton: { alignSelf: 'center', padding: 12 },
+  blockContactText: { color: '#a65e55', fontSize: 10, fontWeight: '700' },
   libraryCountBadge: { backgroundColor: '#e5eee7', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 11 },
   libraryCountText: { color: green, fontSize: 9, letterSpacing: 1, fontWeight: '800' },
   typeSwitch: { marginHorizontal: 22, height: 48, padding: 4, flexDirection: 'row', borderRadius: 14, backgroundColor: '#e9ede8' },
@@ -1178,6 +1848,32 @@ const styles = StyleSheet.create({
   settingsRow: { minHeight: 58, borderBottomWidth: 1, borderBottomColor: '#edf0ed', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   settingsTitle: { color: ink, fontSize: 12, fontWeight: '700' },
   settingsCopy: { color: muted, fontSize: 10, marginTop: 4 },
+  backendNotice: { padding: 12, borderRadius: 12, backgroundColor: '#fff5df', marginBottom: 12 },
+  backendNoticeText: { color: '#805e16', fontSize: 10, lineHeight: 15 },
+  accountCard: { backgroundColor: '#edf4ee', borderRadius: 14, padding: 13, marginBottom: 10 },
+  accountStatus: { color: green, fontSize: 8, fontWeight: '800', letterSpacing: 0.8 },
+  accountName: { color: ink, fontSize: 16, fontWeight: '800', marginTop: 3 },
+  authCard: { backgroundColor: '#f7f8f5', borderRadius: 15, padding: 12, marginBottom: 12 },
+  authHeading: { color: ink, fontSize: 14, fontWeight: '800' },
+  authHelp: { color: muted, fontSize: 10, lineHeight: 15, marginTop: 4 },
+  authModeButton: { minHeight: 39, alignItems: 'center', justifyContent: 'center', marginTop: 3 },
+  callModalCard: { backgroundColor: '#fff', borderRadius: 26, padding: 23, alignItems: 'center', marginBottom: 22 },
+  incomingPulse: { width: 76, height: 76, borderRadius: 27, backgroundColor: '#e9f1ea', alignItems: 'center', justifyContent: 'center', marginBottom: 17 },
+  connectedPulse: { backgroundColor: '#dcebe1' },
+  incomingPulseGlyph: { color: green, fontSize: 32, fontWeight: '700' },
+  callEyebrow: { color: green, fontSize: 9, fontWeight: '800', letterSpacing: 1.4 },
+  callModalName: { color: ink, fontSize: 23, fontWeight: '800', marginTop: 10 },
+  callModalTrack: { color: muted, fontSize: 12, marginTop: 6, textAlign: 'center' },
+  callModalActions: { width: '100%', flexDirection: 'row', gap: 10, marginTop: 24 },
+  safetyActions: { width: '100%', flexDirection: 'row', justifyContent: 'center', gap: 32, paddingTop: 15 },
+  safetyActionText: { color: '#8b655f', fontSize: 10, fontWeight: '700' },
+  declineButton: { flex: 1, height: 48, borderRadius: 14, backgroundColor: '#f3e8e6', alignItems: 'center', justifyContent: 'center' },
+  declineButtonText: { color: '#9a524b', fontSize: 12, fontWeight: '800' },
+  acceptButton: { flex: 1, height: 48, borderRadius: 14, backgroundColor: green, alignItems: 'center', justifyContent: 'center' },
+  acceptButtonText: { color: '#fff', fontSize: 12, fontWeight: '800' },
+  micButton: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 12, backgroundColor: '#e8f0e9', marginTop: 17 },
+  micButtonMuted: { backgroundColor: '#f3e8e6' },
+  micButtonText: { color: green, fontSize: 10, fontWeight: '800' },
   messageBanner: { minHeight: 43, marginHorizontal: 16, marginBottom: 7, borderRadius: 12, backgroundColor: '#23372c', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 13 },
   messageText: { flex: 1, color: '#fff', fontSize: 10, lineHeight: 15 },
   messageClose: { color: '#d5e0d9', fontSize: 20, paddingLeft: 10 },
