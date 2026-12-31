@@ -1,0 +1,23 @@
+{
+  "expo": {
+    "name": "ChooneRing",
+    "slug": "chooner",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "resizeMode": "contain",
+      "backgroundColor": "#0a0a0c"
+    },
+    "android": {
+      "package": "com.chooner.app"
+    },
+    "ios": {
+      "bundleIdentifier": "com.chooner.app",
+      "supportsTablet": true
+    },
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}
