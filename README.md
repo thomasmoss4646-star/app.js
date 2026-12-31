@@ -1,39 +1,25 @@
 # ChooneRing
 
-ChooneRing is an Expo/React Native mobile app for sharing tracks, ringing another registered user's phone, and rating indie music.
+ChooneRing lets people share music, ring other app users with a track, rate indie songs, and upload free tracks.
 
-## Features
+## Open it on your phone
 
-- Phone-number onboarding and terms consent
-- Searchable and category-filtered track library
-- Audio previews
-- Normal ringtone calls and 1-5 promo grading calls
-- Real-time incoming-call notifications through Supabase
-- Indie artist leaderboard
-- Free MP3/WAV uploads
-
-## Run locally
-
-1. Install Node.js 20 or newer.
-2. Install dependencies:
+1. Install **Node.js 20+** on your computer and **Expo Go** on your phone.
+2. Create a free Supabase project at [supabase.com](https://supabase.com). In its **SQL Editor**, paste and run `supabase/schema.sql`. This creates the app's tables and audio bucket.
+3. In the project folder, copy `.env.example` to `.env` and replace the placeholders with your Supabase **Project URL** and **anon/public key**. Find both under **Project Settings → API Keys** in Supabase.
+4. In a terminal in the project folder, run:
 
    ```bash
    npm install
-   ```
-
-3. Copy `.env.example` to `.env` and add your Supabase project URL and anonymous key.
-4. Apply `supabase/schema.sql` in the Supabase SQL editor.
-5. Create a public `audio-files` storage bucket in Supabase.
-6. Start Expo:
-
-   ```bash
    npm start
    ```
 
-Scan the QR code with Expo Go, or press `a` or `i` to use an Android or iOS emulator.
+5. Scan the QR code with Expo Go (Android) or your iPhone Camera app. Keep your computer and phone on the same Wi-Fi network.
 
-## Supabase configuration
+For a fresh checkout, first download the repository from GitHub and open a terminal in the downloaded `app.js` folder. If scanning does not connect, run `npx expo start --tunnel`.
 
-The schema creates `users`, `tracks`, `purchases`, and `calls`, plus the `increment_plays` and `rate_track` RPC functions.
+## Important
 
-Purchases are represented locally through the `purchases` table. Connect the unlock button to a payment provider before accepting real payments.
+- Both people must register in ChooneRing. Incoming rings arrive while the receiver app is open; this prototype does not place cellular calls or provide background push notifications.
+- Track unlocks are recorded in the database but are **not real payments**. Connect a payment provider before charging users.
+- You own and control the code in your GitHub repository, subject to any third-party components and applicable law. This repository has no `LICENSE` file, so others do not automatically receive permission to reuse or redistribute it. Expo, React Native, Supabase, and other dependencies have their own licenses.
